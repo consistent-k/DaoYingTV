@@ -17,7 +17,7 @@
 ## 🚀 安装与使用
 
 - 🖥️ **桌面版**：从 [GitHub Releases](https://github.com/consistent-k/DaoYingTV/releases) 下载对应平台的安装包。桌面版内置 API，不需要另开服务。
-- 📺 **Android TV**：按 [TV 指南](./apps/tv/README.md) 安装，包括 [用 Agent 安装](#用-agent-安装到-android-tv)。打开后填写电视可访问的倒映TV 服务地址。
+- 📺 **Android TV**：按 [TV 指南](./apps/tv/README.md) 安装，包括 [用 Agent 安装](#用-agent-安装到-android-tv)。配置 CMS 源即可使用；TMDB 和 AI 总结可通过倒映TV 服务开启。
 
 在「设置 → 视频源」添加你有权访问的 CMS 源。想开启 TMDB 或 AI 总结，见 [可选后端配置](#后端配置)。
 

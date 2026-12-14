@@ -230,12 +230,6 @@ internal fun CatalogPage(model: TvModel, entry: FocusRequester) {
     val list = rememberLazyListState()
     val nav = NavTarget.current
     var chooseSource by remember { mutableStateOf<Pair<Card, String>?>(null) }
-    if (!model.connected) {
-        Box(Modifier.fillMaxSize().padding(18.dp), contentAlignment = Alignment.Center) {
-            StatusPanel("请先在设置中连接服务") { WebAction("打开设置", model::settings, Modifier.focusRequester(entry)) }
-        }
-        return
-    }
     Column(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
         if (screen == Screen.Cms) CmsToolbar(model, entry)
         LazyColumn(
@@ -348,7 +342,7 @@ private fun SearchToolbar(model: TvModel, state: CatalogState, entry: FocusReque
     val field = remember { FocusRequester() }
     val nav = NavTarget.current
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        PageHeading("搜索中心", "搜索多个视频源，或在影片库查找作品资料。")
+        PageHeading("搜索中心", if (model.tmdb) "搜索多个视频源，或在影片库查找作品资料。" else "直接搜索这台电视上启用的 CMS 视频源。")
         Row(Modifier.background(p.elevated, RoundedCornerShape(8.dp)).border(1.dp, p.border, RoundedCornerShape(8.dp)).padding(3.dp),
             horizontalArrangement = Arrangement.spacedBy(3.dp)) {
             WebAction("找播放源", { model.changeSearchMode(SearchMode.Cms) },

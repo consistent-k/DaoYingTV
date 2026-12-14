@@ -4,8 +4,6 @@ import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
-import androidx.core.text.HtmlCompat
-import com.daoyingtv.tv.BuildConfig
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
@@ -29,14 +27,18 @@ import kotlin.coroutines.resumeWithException
 
 class Profile(
     val server: HttpUrl,
-    val source: TvSource? = null,
     val serviceToken: String? = null,
     val onAuthRequired: (() -> Unit)? = null
 )
 data class TvSource(
     val id: String, val name: String, val url: HttpUrl, val enabled: Boolean = true, val subscriptionId: String? = null
 )
-data class Availability(val tmdb: Boolean)
+data class Availability(val tmdb: Boolean, val ai: Boolean?) {
+    companion object {
+        internal fun fromFlags(tmdbEnabled: Boolean, tmdbHasToken: Boolean, aiEnabled: Any?): Availability =
+            Availability(tmdbEnabled && tmdbHasToken, aiEnabled as? Boolean)
+    }
+}
 data class Category(val id: String, val name: String)
 data class Card(
     val id: String,
@@ -75,45 +77,29 @@ data class TmdbDetail(
 )
 data class Page(val items: List<Card>, val totalPages: Int?)
 data class Episode(val name: String, val address: String)
-data class Line(val name: String, val episodes: List<Episode>, val parsers: List<String>)
+data class Line(val name: String, val episodes: List<Episode>)
 data class Detail(val title: String, val synopsis: String, val lines: List<Line>, val poster: String?, val year: String, val genre: String, val actors: String, val director: String)
 
 open class DaoYingException(message: String) : IOException(message)
 class ServiceAuthRequired : DaoYingException("请输入站点访问密码")
 class SitePasswordRejected : DaoYingException("访问密码不正确")
 
-// Only requests to the configured DaoYingTV API opt into its origin.
-private data class TvServiceOrigin(val url: HttpUrl, val onAuthRequired: (() -> Unit)? = null)
+// Only requests to the configured DaoYingTV API report password/session errors.
+private data class TvServiceRequest(val onAuthRequired: (() -> Unit)?)
 
-internal fun isTvRequestAllowed(url: HttpUrl, serviceOrigin: HttpUrl?, debugOrigin: HttpUrl?): Boolean {
-    if (url.username.isNotEmpty() || url.password.isNotEmpty()) return false
-    if (url.isHttps) return true
-    fun matches(origin: HttpUrl?) =
-        origin != null && url.scheme == origin.scheme && url.host == origin.host && url.port == origin.port
-    return matches(serviceOrigin) || matches(debugOrigin)
-}
+internal fun isTvRequestAllowed(url: HttpUrl): Boolean =
+    url.username.isEmpty() && url.password.isEmpty()
 
 internal object TvNetwork {
-    private val allowedDebugOrigin = BuildConfig.DEBUG_HTTP_ORIGIN.toHttpUrlOrNull().takeIf { BuildConfig.DEBUG }
-
     fun parseAddress(value: String): HttpUrl? =
-        value.trim().toHttpUrlOrNull()?.takeIf {
-            it.username.isEmpty() && it.password.isEmpty() && it.fragment == null
-        }
-
-    fun requireAllowed(url: HttpUrl, serviceOrigin: HttpUrl? = null) {
-        if (!isTvRequestAllowed(url, serviceOrigin, allowedDebugOrigin)) {
-            throw DaoYingException("此地址不支持明文 HTTP，请使用 HTTPS。")
-        }
-    }
+        value.trim().toHttpUrlOrNull()?.takeIf { isTvRequestAllowed(it) && it.fragment == null }
 
     private fun requireAllowed(request: Request) {
-        requireAllowed(request.url, request.tag(TvServiceOrigin::class.java)?.url)
+        if (!isTvRequestAllowed(request.url)) throw DaoYingException("地址不能内嵌账号或密码。")
     }
 
-    // Network interceptor runs for every redirect, before the request is sent.
+    // Inspect the first request and follow-ups, including redirect destinations.
     private val clientBuilder = OkHttpClient.Builder()
-        .followSslRedirects(false)
         .addNetworkInterceptor { chain ->
             requireAllowed(chain.request())
             chain.proceed(chain.request())
@@ -127,14 +113,19 @@ internal object TvNetwork {
 
     private val baseClient = clientBuilder.build()
 
-    // Keep the service-specific source header on the configured service only.
+    // Never follow redirects with a site password or a bearer token.
     val summaryClient = baseClient.newBuilder().followRedirects(false)
         .readTimeout(65, TimeUnit.SECONDS).callTimeout(70, TimeUnit.SECONDS).build()
     val apiClient = baseClient.newBuilder().followRedirects(false).callTimeout(20, TimeUnit.SECONDS).build()
 
+    internal val sourceListClient = baseClient.newBuilder().callTimeout(20, TimeUnit.SECONDS).build()
+
     private class MediaClients(val playback: OkHttpClient) {
+        val cms = playback.newBuilder().callTimeout(20, TimeUnit.SECONDS).build()
         val artwork = playback.newBuilder().callTimeout(15, TimeUnit.SECONDS).build()
     }
+
+    fun cmsClient(resources: Resources): OkHttpClient = mediaClients(resources).cms
 
     private val systemMedia = MediaClients(baseClient)
     private var legacyMedia: MediaClients? = null
@@ -152,7 +143,7 @@ internal object TvNetwork {
     fun playbackClient(resources: Resources): OkHttpClient = mediaClients(resources).playback
 
     suspend fun loadSourceList(address: HttpUrl): String =
-        runRequest(apiClient, Request.Builder().url(address).header("Accept", "application/json").build()) { response ->
+        runRequest(sourceListClient, Request.Builder().url(address).header("Accept", "application/json").build()) { response ->
             boundedBytes(response, MAX_SOURCE_BYTES).toString(Charsets.UTF_8)
         }
 
@@ -198,7 +189,7 @@ internal suspend fun <T> runRequest(
                 try {
                     response.use {
                         if (!it.isSuccessful && !(acceptNotFound && it.code == 404)) {
-                            val service = request.tag(TvServiceOrigin::class.java)
+                            val service = request.tag(TvServiceRequest::class.java)
                             if (service != null && it.code == 401) {
                                 if (it.header("X-DaoYingTV-Auth-Required") == "1") {
                                     service.onAuthRequired?.invoke()
@@ -228,9 +219,11 @@ class DaoYingApi(private val profile: Profile) {
     }
 
     suspend fun verify(): Availability {
-        val tmdb = get("config").optJSONObject("tmdb")
+        val config = get("config")
+        val tmdb = config.optJSONObject("tmdb")
         if (tmdb?.has("enabled") != true) throw DaoYingException("该地址没有返回有效的服务配置")
-        return Availability(tmdb.optBoolean("enabled"))
+        return Availability.fromFlags(tmdb.optBoolean("enabled"), tmdb.optBoolean("hasToken", true),
+            config.optJSONObject("ai")?.opt("enabled"))
     }
 
     suspend fun discoverHome(): DiscoverHome {
@@ -293,87 +286,6 @@ class DaoYingApi(private val profile: Profile) {
         return data?.optJSONArray("recommendations").objects().mapNotNull { it.tmdbCard() }
     }
 
-    fun matchStream(card: Card, sources: List<TvSource>, season: Int?): Flow<List<Card>> = channelFlow {
-        val numericId = card.id.toIntOrNull() ?: return@channelFlow
-        if (sources.isEmpty()) return@channelFlow
-        val byId = sources.associateBy(TvSource::id)
-        val payload = JSONObject().put("tmdbId", numericId).put("mediaType", card.kind)
-            .put("title", card.title).put("originalTitle", card.original.ifBlank { card.title })
-            .put("sources", JSONArray().apply {
-                sources.forEach { put(JSONObject().put("id", it.id).put("name", it.name).put("url", it.url.toString())) }
-            })
-        card.year.toIntOrNull()?.let { payload.put("year", it) }
-        season?.let { payload.put("seasonNumber", it) }
-        val request = serviceRequest("match/stream")
-            .header("Accept", "text/event-stream")
-            .post(payload.toString().toRequestBody("application/json".toMediaType())).build()
-        runRequest(TvNetwork.apiClient, request) { response ->
-            if (response.header("Content-Type")?.substringBefore(';')?.trim()?.equals("text/event-stream", ignoreCase = true) != true) {
-                throw DaoYingException("服务未返回有效的匹配结果")
-            }
-            val stream = response.body?.source() ?: throw DaoYingException("服务未返回匹配结果")
-            val cards = linkedMapOf<String, Card>()
-            val completed = stream.readSseEvents { event, data ->
-                when (event) {
-                    "match" -> {
-                        val group = JSONObject(data)
-                        byId[group.text("sourceId")]?.let { source ->
-                            val sizeBefore = cards.size
-                            group.optJSONArray("results").objects().mapNotNull { it.cmsCard(source) }
-                                .forEach { card -> cards.getOrPut(card.key) { card } }
-                            if (cards.size != sizeBefore) trySend(cards.values.toList())
-                        }
-                        false
-                    }
-                    "complete" -> true
-                    "error" -> throw DaoYingException("服务未能完成播放源匹配")
-                    else -> false
-                }
-            }
-            if (!completed) throw DaoYingException("播放源匹配提前中断")
-        }
-    }.buffer(Channel.CONFLATED)
-
-    suspend fun categories(): List<Category> = cms("home").items().mapNotNull {
-        val id = it.text("type_id")
-        val title = it.text("type_name")
-        if (id.isBlank() || title.isBlank()) null else Category(id, title)
-    }.distinctBy(Category::id)
-
-    suspend fun catalog(category: String?, query: String, page: Int): Page {
-        val result = when {
-            query.isNotBlank() -> cms("search", "keyword" to query, "page" to page.toString())
-            category != null -> cms("category", "id" to category, "page" to page.toString(), "limit" to "24")
-            else -> cms("homeVod")
-        }
-        return Page(result.items().mapNotNull {
-            it.cmsCard(profile.source)
-        }.distinctBy(Card::id), result.optJSONObject("pagination")?.optInt("page_count")?.takeIf { it > 0 })
-    }
-
-    suspend fun detail(id: String): Detail {
-        val item = cms("detail", "id" to id).items().firstOrNull() ?: throw DaoYingException("找不到该影片")
-        val lines = item.optJSONArray("vod_play_list").objects().mapNotNull { line ->
-            val episodes = line.optJSONArray("urls").objects().mapNotNull {
-                val name = it.text("name")
-                val url = it.text("url")
-                if (name.isBlank() || url.isBlank()) null else Episode(name, url)
-            }
-            if (episodes.isEmpty()) null else Line(
-                line.text("name").ifBlank { "播放线路" },
-                episodes,
-                line.optJSONArray("parse_urls").let { values ->
-                    if (values == null) emptyList() else (0 until values.length()).mapNotNull { values.optString(it).takeIf(String::isNotBlank) }
-                }
-            )
-        }
-        val synopsis = HtmlCompat.fromHtml(item.text("vod_content"), HtmlCompat.FROM_HTML_MODE_LEGACY).toString().trim()
-        return Detail(
-            item.text("vod_name").ifBlank { "影片详情" }, synopsis, lines, item.text("vod_pic").ifBlank { null },
-            item.text("vod_year"), item.text("type_name"), item.text("vod_actor"), item.text("vod_director")
-        )
-    }
-
     fun summarize(detail: Detail): Flow<String> = channelFlow {
         val payload = JSONObject().put("title", detail.title.take(200)).put("content", detail.synopsis.take(8000))
             .put("year", detail.year.take(40)).put("actor", detail.actors.take(400)).put("director", detail.director.take(400))
@@ -405,20 +317,6 @@ class DaoYingApi(private val profile: Profile) {
         }
     }.buffer(Channel.CONFLATED)
 
-    suspend fun playback(line: Line, episode: Episode): HttpUrl {
-        val params = listOf("url" to episode.address) + line.parsers.mapIndexed { i, value -> "parse_urls[$i]" to value }
-        val raw = cms("play", *params.toTypedArray()).items().firstOrNull()?.text("play_url").orEmpty()
-        val url = TvNetwork.parseAddress(raw) ?: throw DaoYingException("没有可播放的直链")
-        TvNetwork.requireAllowed(url)
-        val path = url.encodedPath.lowercase()
-        if (path.endsWith(".html") || path.endsWith(".htm")) throw DaoYingException("此线路返回网页，不是可播放的视频直链")
-        return url
-    }
-
-    private suspend fun cms(action: String, vararg params: Pair<String, String>): JSONObject {
-        return success(get("cms/proxy", action, params.toList()))
-    }
-
     private fun success(result: JSONObject): JSONObject {
         when (result.optInt("code", Int.MIN_VALUE)) {
             0 -> return result
@@ -428,15 +326,8 @@ class DaoYingApi(private val profile: Profile) {
         }
     }
 
-    private suspend fun get(
-        path: String, action: String? = null, params: List<Pair<String, String>> = emptyList(), json: JSONObject? = null
-    ): JSONObject {
+    private suspend fun get(path: String, params: List<Pair<String, String>> = emptyList(), json: JSONObject? = null): JSONObject {
         val request = serviceRequest(path, params).header("Accept", "application/json").apply {
-            if (action != null) {
-                val source = profile.source ?: throw DaoYingException("请先在设置中添加视频源")
-                header("x-proxy-target", source.url.toString())
-                header("x-proxy-action", action)
-            }
             if (json != null) post(json.toString().toRequestBody("application/json".toMediaType()))
         }.build()
         return runRequest(TvNetwork.apiClient, request) { response ->
@@ -449,7 +340,7 @@ class DaoYingApi(private val profile: Profile) {
     }
 
     private fun serviceRequest(path: String, params: List<Pair<String, String>> = emptyList()) =
-        Request.Builder().url(endpoint(path, params)).tag(TvServiceOrigin::class.java, TvServiceOrigin(profile.server, profile.onAuthRequired))
+        Request.Builder().url(endpoint(path, params)).tag(TvServiceRequest::class.java, TvServiceRequest(profile.onAuthRequired))
             .apply {
                 if (path != "auth/login" && path != "auth/status") {
                     profile.serviceToken?.let { header("Authorization", "Bearer " + it) }
@@ -466,18 +357,9 @@ class DaoYingApi(private val profile: Profile) {
 
 }
 
-private fun JSONObject.text(key: String): String = if (isNull(key)) "" else optString(key).trim()
+internal fun JSONObject.text(key: String): String = if (isNull(key)) "" else optString(key).trim()
 private fun JSONObject.items() = optJSONArray("data").objects()
-private fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
-
-private fun JSONObject.cmsCard(source: TvSource?): Card? {
-    val id = text("vod_id")
-    val title = text("vod_name")
-    if (id.isBlank() || title.isBlank()) return null
-    return Card(id, title, text("vod_pic").ifBlank { text("vod_pic_thumb") }.ifBlank { null },
-        note = text("vod_remarks"), sourceId = source?.id.orEmpty(), sourceName = source?.name.orEmpty(),
-        year = text("vod_year"), group = text("type_name"))
-}
+internal fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
 
 private fun JSONObject.tmdbCard(): Card? {
     val id = text("id")

@@ -38,6 +38,7 @@ import androidx.tv.material3.Text
 import com.daoyingtv.tv.R
 import com.daoyingtv.tv.TvModel
 import com.daoyingtv.tv.data.MAX_SOURCE_BYTES
+import com.daoyingtv.tv.data.SourceHealth
 import com.daoyingtv.tv.data.SourceSubscription
 import com.daoyingtv.tv.data.TvSource
 import com.daoyingtv.tv.data.TvPlaybackRates
@@ -47,8 +48,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private val sourceImportMimeTypes = arrayOf("application/json", "text/plain")
+private const val sourceExportMimeType = "application/json"
+private const val sourceExportName = "video-sources-export.json"
+
 private enum class SettingsTab(val title: String) {
     Sources("视频源"),
+    Service("倒映TV 服务"),
     Playback("播放偏好"),
     Appearance("外观"),
     About("关于")
@@ -61,6 +67,7 @@ internal fun SettingsPage(model: TvModel, entry: FocusRequester) {
     var server by remember(model.serverInput) { mutableStateOf(model.serverInput) }
     var servicePassword by remember { mutableStateOf("") }
     val keyboard = LocalSoftwareKeyboardController.current
+    var phoneSettings by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
     var editingSource by remember { mutableStateOf<TvSource?>(null) }
     var remove by remember { mutableStateOf<TvSource?>(null) }
@@ -69,7 +76,15 @@ internal fun SettingsPage(model: TvModel, entry: FocusRequester) {
     var showImportUrl by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val importFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val openDocument = remember { ActivityResultContracts.OpenDocument() }
+    val createDocument = remember { ActivityResultContracts.CreateDocument(sourceExportMimeType) }
+    val canImportFile = remember(context, tab) {
+        openDocument.createIntent(context, sourceImportMimeTypes).resolveActivity(context.packageManager) != null
+    }
+    val canExportFile = remember(context, tab) {
+        createDocument.createIntent(context, sourceExportName).resolveActivity(context.packageManager) != null
+    }
+    val importFile = rememberLauncherForActivityResult(openDocument) { uri ->
         if (uri != null) scope.launch {
             try {
                 val json = withContext(Dispatchers.IO) {
@@ -92,7 +107,7 @@ internal fun SettingsPage(model: TvModel, entry: FocusRequester) {
             catch (_: Exception) { model.showSourceFeedback("无法读取选择的来源文件") }
         }
     }
-    val exportFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+    val exportFile = rememberLauncherForActivityResult(createDocument) { uri ->
         if (uri != null) scope.launch {
             try {
                 val json = model.exportSources()
@@ -111,7 +126,12 @@ internal fun SettingsPage(model: TvModel, entry: FocusRequester) {
         contentPadding = PagePadding,
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item("settings-heading") { PageHeading("设置", "管理服务、视频源和这台电视上的观看体验。") }
+        item("settings-heading") {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                PageHeading("设置", "管理服务、视频源和这台电视上的观看体验。", Modifier.weight(1f))
+                WebAction("手机扫码设置", { phoneSettings = true })
+            }
+        }
         item("settings-tabs") {
             Column {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -122,20 +142,12 @@ internal fun SettingsPage(model: TvModel, entry: FocusRequester) {
                 Box(Modifier.fillMaxWidth().height(1.dp).background(p.border))
             }
         }
-        if (tab == SettingsTab.Sources) {
-            if (model.sources.isEmpty()) item("sources-empty") {
-                InfoPanel {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        PageHeading("暂无视频源", "添加、导入或订阅你有权访问的 CMS 视频源。", Modifier.weight(1f))
-                        WebAction("添加视频源", { editingSource = null; editing = true })
-                    }
-                }
-            }
+        if (tab == SettingsTab.Service) {
             item("server") {
                 InfoPanel {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(stringResource(R.string.service_title, stringResource(R.string.app_name)), color = p.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                        Text("请填写这台电视可访问的 HTTP 或 HTTPS 地址，公网建议使用 HTTPS。", color = p.secondary, fontSize = 13.sp)
+                        Text("仅用于 TMDB 片库和 AI 总结。不连接也可以浏览、搜索和播放 CMS。", color = p.secondary, fontSize = 13.sp)
                         val expectsPassword = model.needsServicePassword && server.trim() == model.serverInput
                         val submit = {
                             keyboard?.hide()
@@ -144,8 +156,8 @@ internal fun SettingsPage(model: TvModel, entry: FocusRequester) {
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             WebField("https://tv.example.com", server, { server = it; servicePassword = "" }, Modifier.weight(1f), KeyboardType.Uri, onSubmit = submit)
-                            WebAction(if (model.busy) "正在连接…" else if (expectsPassword) "验证并连接" else "连接服务", submit,
-                                enabled = !model.busy && (!expectsPassword || servicePassword.isNotEmpty()))
+                            WebAction(if (model.connecting) "正在连接…" else if (expectsPassword) "验证并连接" else "连接服务", submit,
+                                enabled = !model.connecting && (!expectsPassword || servicePassword.isNotEmpty()))
                         }
                         if (expectsPassword) {
                             if (server.trim().startsWith("http://", ignoreCase = true)) {
@@ -153,7 +165,33 @@ internal fun SettingsPage(model: TvModel, entry: FocusRequester) {
                             }
                             WebField("站点访问密码", servicePassword, { servicePassword = it }, type = KeyboardType.Password, onSubmit = submit)
                         }
-                        model.error?.let { Text(it, color = p.error, fontSize = 13.sp) }
+                        val status = if (model.connected) "已连接" else "未连接"
+                        fun capability(enabled: Boolean) = when {
+                            !model.connected -> "未连接服务"
+                            enabled -> "已启用"
+                            else -> "服务端未配置"
+                        }
+                        val aiStatus = when {
+                            !model.connected -> "未连接服务"
+                            model.aiSummaryEnabled == null -> "未报告状态，可手动尝试"
+                            else -> capability(model.aiSummary)
+                        }
+                        Text("$status · TMDB：${capability(model.tmdb)} · AI 总结：$aiStatus",
+                            color = p.secondary, fontSize = 13.sp)
+                        if (model.connected || model.serverInput.isNotBlank()) {
+                            WebAction("断开服务", { model.disconnectService(); server = ""; servicePassword = "" })
+                        }
+                        model.serviceError?.let { Text(it, color = p.error, fontSize = 13.sp) }
+                    }
+                }
+            }
+        }
+        if (tab == SettingsTab.Sources) {
+            if (model.sources.isEmpty()) item("sources-empty") {
+                InfoPanel {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        PageHeading("暂无视频源", "添加、导入或订阅你有权访问的 CMS 视频源。", Modifier.weight(1f))
+                        WebAction("添加视频源", { editingSource = null; editing = true })
                     }
                 }
             }
@@ -177,16 +215,20 @@ internal fun SettingsPage(model: TvModel, entry: FocusRequester) {
             item("source-transfer") {
                 InfoPanel {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        PageHeading("导入与导出", "兼容 Web 的视频源 JSON。导入只合并一次，不会创建订阅或覆盖现有清单。")
+                        PageHeading(
+                            if (canExportFile) "导入与导出" else "导入视频源",
+                            "兼容 Web 的视频源 JSON。导入只合并一次，不会创建订阅或清空现有清单。"
+                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            WebAction("导入文件", {
-                                runCatching { importFile.launch(arrayOf("application/json", "text/plain")) }
-                                    .onFailure { model.showSourceFeedback("此设备没有文件选择器，可改用从链接一次性导入") }
+                            if (canImportFile) WebAction("导入文件", {
+                                runCatching { importFile.launch(sourceImportMimeTypes) }
+                                    .onFailure { model.showSourceFeedback("文件选择器不可用，可改用从链接一次性导入") }
                             }, look = ButtonLook.Primary)
-                            WebAction("从链接一次性导入", { showImportUrl = true })
-                            WebAction("导出本地源", {
-                                runCatching { exportFile.launch("video-sources-export.json") }
-                                    .onFailure { model.showSourceFeedback("此设备没有可用的文件保存器") }
+                            WebAction("从链接一次性导入", { showImportUrl = true },
+                                look = if (canImportFile) ButtonLook.Outline else ButtonLook.Primary)
+                            if (canExportFile) WebAction("导出本地源", {
+                                runCatching { exportFile.launch(sourceExportName) }
+                                    .onFailure { model.showSourceFeedback("文件保存器不可用") }
                             }, enabled = model.sources.any { it.subscriptionId == null })
                         }
                         model.sourceFeedback?.let { Text(it, color = p.secondary, fontSize = 13.sp) }
@@ -195,8 +237,15 @@ internal fun SettingsPage(model: TvModel, entry: FocusRequester) {
             }
             if (model.sources.isNotEmpty()) item("sources-toolbar") {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    PageHeading("视频源", "添加你自己的 CMS 视频源。", Modifier.weight(1f))
-                    WebAction("检测启用源", { model.checkSources() }, enabled = model.enabledSources.isNotEmpty() && model.connected)
+                    val progress = model.sourceScanProgress
+                    val hint = progress?.let { "检测进度：${it.completed} / ${it.total}" } ?: "添加你自己的 CMS 视频源。"
+                    PageHeading("视频源", hint, Modifier.weight(1f))
+                    if (progress == null) {
+                        WebAction("检测启用源", { model.checkSources() }, enabled = model.enabledSources.isNotEmpty())
+                    } else {
+                        WebAction("取消检测", model::cancelSourceScan)
+                    }
+                    WebAction("按接口延迟排序", model::sortSourcesByLatency, enabled = model.canSortSourcesByLatency)
                     WebAction("添加视频源", { editingSource = null; editing = true })
                 }
             }
@@ -206,8 +255,15 @@ internal fun SettingsPage(model: TvModel, entry: FocusRequester) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text((index + 1).toString() + ". " + source.name, color = p.text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                                val status = when (val health = model.sourceHealthFor(source)) {
+                                    SourceHealth.Queued -> "排队中"
+                                    SourceHealth.Checking -> "检测中"
+                                    SourceHealth.Unreachable -> "不可达"
+                                    is SourceHealth.Reachable -> "可达 · ${health.latencyMs} ms"
+                                    null -> null
+                                }
                                 Text(listOfNotNull(source.url.host, if (source.subscriptionId != null) "订阅" else null,
-                                    model.sourceHealth[source.id]).joinToString(" · "), color = p.secondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    status).joinToString(" · "), color = p.secondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             WebAction(if (model.activeSource?.id == source.id) "当前来源" else "设为当前", { model.pickSource(source.id) },
                                 look = if (model.activeSource?.id == source.id) ButtonLook.Selected else ButtonLook.Outline, enabled = source.enabled)
@@ -216,7 +272,7 @@ internal fun SettingsPage(model: TvModel, entry: FocusRequester) {
                         Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                             WebAction("上移", { model.moveSource(source.id, -1) }, enabled = index > 0)
                             WebAction("下移", { model.moveSource(source.id, 1) }, enabled = index < model.sources.lastIndex)
-                            WebAction("检测", { model.checkSources(source) }, enabled = model.connected)
+                            WebAction("检测", { model.checkSources(source) }, enabled = !model.checkingSources)
                             if (source.subscriptionId == null) {
                                 WebAction("编辑", { editingSource = source; editing = true })
                                 WebAction("移除", { remove = source }, look = ButtonLook.Danger)
@@ -262,6 +318,8 @@ internal fun SettingsPage(model: TvModel, entry: FocusRequester) {
         }
         if (tab == SettingsTab.About) item("about") { AboutSettings() }
     }
+    if (phoneSettings) PhoneSettingsDialog(model) { phoneSettings = false }
+
     if (showSubscription || showImportUrl) {
         val subscribing = showSubscription
         fun close() { showSubscription = false; showImportUrl = false }

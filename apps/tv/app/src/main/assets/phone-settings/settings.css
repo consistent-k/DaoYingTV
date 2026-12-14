@@ -1,0 +1,262 @@
+/* Match the Web settings switcher and dark theme without loading its app bundle. */
+:root {
+    color-scheme: dark;
+    --bg: #111111;
+    --panel: #171717;
+    --surface: #202020;
+    --hover: #2e2e2e;
+    --fg: #ededed;
+    --sub: #b3b3b3;
+    --muted: #999999;
+    --line: rgb(255 255 255 / 16%);
+    --input-line: #6b6b6b;
+    --danger: #ffaaa3;
+    --control-radius: 8px;
+    --card-radius: 12px;
+}
+
+* {
+    box-sizing: border-box;
+}
+[hidden] {
+    display: none !important;
+}
+body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font:
+        16px/1.5 -apple-system,
+        BlinkMacSystemFont,
+        'PingFang SC',
+        system-ui,
+        sans-serif;
+}
+main {
+    max-width: 680px;
+    margin: auto;
+    padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+}
+
+header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--line);
+}
+header strong {
+    font-size: 20px;
+    font-weight: 600;
+}
+header p {
+    margin: 0;
+    font-size: 13px;
+}
+header button {
+    margin-left: auto;
+}
+.brand {
+    display: block;
+    flex-shrink: 0;
+    border-radius: var(--control-radius);
+}
+
+#save-hint {
+    margin: 12px 0;
+    font-size: 13px;
+}
+nav {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 4px;
+    max-width: 480px;
+    margin: 0 0 16px;
+    padding: 4px;
+    border: 1px solid var(--line);
+    border-radius: var(--card-radius);
+    background: var(--surface);
+}
+nav button {
+    min-width: 0;
+    padding: 4px;
+    border-color: transparent;
+    background: transparent;
+    color: var(--sub);
+    font-size: 13px;
+    line-height: 1.2;
+}
+nav button[aria-pressed='true'] {
+    border-color: var(--line);
+    background: var(--panel);
+    color: var(--fg);
+    font-weight: 600;
+}
+
+.card,
+details.item {
+    margin: 12px 0;
+    border: 1px solid var(--line);
+    border-radius: var(--card-radius);
+    background: var(--panel);
+}
+.card {
+    padding: 16px;
+}
+details.item {
+    padding: 0 16px;
+}
+details.item[open] {
+    padding-bottom: 16px;
+}
+summary {
+    min-height: 52px;
+    padding: 14px 0;
+    cursor: pointer;
+    overflow-wrap: anywhere;
+    font-weight: 500;
+}
+summary small {
+    display: block;
+    margin: 2px 0 0 16px;
+    color: var(--muted);
+    font-weight: 400;
+}
+details[open] > summary {
+    margin-bottom: 12px;
+    border-bottom: 1px solid var(--line);
+}
+.row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+.card > .row {
+    margin-top: 12px;
+}
+.items details {
+    margin: 8px 0;
+}
+
+h1,
+h2 {
+    margin: 0 0 6px;
+    font-weight: 600;
+}
+h1 {
+    font-size: 22px;
+}
+h2 {
+    font-size: 16px;
+}
+p {
+    margin: 6px 0;
+    color: var(--sub);
+    overflow-wrap: anywhere;
+}
+.bad {
+    color: var(--danger);
+}
+#message:empty,
+form > [role='status']:empty {
+    display: none;
+}
+details > form + form {
+    margin-top: 16px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
+}
+
+label {
+    display: block;
+    margin: 0 0 12px;
+    color: var(--sub);
+    font-size: 14px;
+}
+.card p + form {
+    margin-top: 12px;
+}
+input:not([type='checkbox']),
+textarea,
+select {
+    display: block;
+    width: 100%;
+    min-height: 44px;
+    margin-top: 4px;
+    padding: 8px 10px;
+    border: 1px solid var(--input-line);
+    border-radius: var(--control-radius);
+    background: var(--panel);
+    color: var(--fg);
+    font: inherit;
+    font-size: 16px;
+}
+input::placeholder,
+textarea::placeholder {
+    color: #a3a3a3;
+}
+input[type='checkbox'] {
+    width: 18px;
+    height: 18px;
+    margin-right: 9px;
+    vertical-align: middle;
+    accent-color: var(--fg);
+}
+input[type='file'] {
+    color: var(--sub);
+    font-size: 14px;
+}
+input::file-selector-button {
+    margin-right: 8px;
+    padding: 4px 8px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--fg);
+    font: inherit;
+}
+textarea {
+    min-height: 105px;
+    resize: vertical;
+}
+
+button {
+    min-height: 44px;
+    padding: 7px 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--control-radius);
+    background: var(--panel);
+    color: var(--fg);
+    font: inherit;
+    font-size: 14px;
+}
+@media (hover: hover) {
+    button:not(:disabled):not(.primary):hover {
+        background: var(--hover);
+    }
+}
+button.primary {
+    border-color: var(--fg);
+    background: var(--fg);
+    color: var(--bg);
+    font-weight: 600;
+}
+button.danger {
+    color: var(--danger);
+}
+button:disabled {
+    opacity: 0.6;
+}
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+summary:focus-visible {
+    outline: 2px solid var(--fg);
+    outline-offset: 2px;
+}
+a {
+    color: var(--fg);
+    text-underline-offset: 3px;
+}

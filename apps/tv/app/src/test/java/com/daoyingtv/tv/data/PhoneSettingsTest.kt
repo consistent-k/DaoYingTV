@@ -1,0 +1,60 @@
+package com.daoyingtv.tv.data
+
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.ServerSocket
+import org.junit.Assert.*
+import org.junit.Test
+
+class PhoneSettingsTest {
+    @Test fun onePairingDoesNotExposeTheSessionToAnotherPhone() {
+        val pairing = PhoneSettingsPairing()
+        assertFalse(pairing.authorized(null))
+        assertFalse(pairing.authorized("Bearer " + pairing.qrKey))
+        assertNull(pairing.pair("bad-code"))
+        val token = requireNotNull(pairing.pair(pairing.code))
+        assertTrue(pairing.authorized("Bearer " + token))
+        assertNull(pairing.pair(pairing.qrKey))
+        assertNull(pairing.pair(pairing.code))
+    }
+
+    @Test fun guessingIsBoundedAndTheHighEntropyQrStillWorks() {
+        val pairing = PhoneSettingsPairing()
+        repeat(8) { assertNull(pairing.pair("00000000")) }
+        assertNull(pairing.pair(pairing.code))
+        assertNotNull(pairing.pair(pairing.qrKey))
+    }
+
+    @Test fun passwordCanOnlyBeSentToTheServiceThatRequestedIt() {
+        val challenged = "http://tv.example:8080/prefix"
+        assertTrue(canSubmitPhonePassword("$challenged/", "$challenged/", true, false))
+        assertFalse(canSubmitPhonePassword("http://other.example:8080/prefix", challenged, true, false))
+        assertFalse(canSubmitPhonePassword("https://tv.example:8080/prefix", challenged, true, false))
+        assertFalse(canSubmitPhonePassword(challenged, challenged, false, false))
+        assertFalse(canSubmitPhonePassword(challenged, challenged, true, true))
+    }
+
+    @Test fun reopenedSettingsReuseTheAddressButRotateTheQrProof() {
+        val local = InetAddress.getByName("127.0.0.1") as Inet4Address
+        val port = ServerSocket(0, 1, local).use { it.localPort }
+        var firstQr = ""
+        val first = PhoneSettingsServer(local, 24, emptyMap(), port) { _, _ -> error("No request is expected") }
+        first.use {
+            firstQr = it.qrAddress
+            assertTrue(it.isOpen)
+        }
+        assertFalse(first.isOpen)
+        PhoneSettingsServer(local, 24, emptyMap(), port) { _, _ -> error("No request is expected") }.use {
+            assertEquals(first.address, it.address)
+            assertNotEquals(firstQr, it.qrAddress)
+            assertTrue(it.isOpen)
+        }
+    }
+
+    @Test fun onlyPrivatePeersOnTheBoundSubnetAreAllowed() {
+        val local = InetAddress.getByName("192.168.50.20") as Inet4Address
+        assertTrue(inPhoneSettingsSubnet(local, InetAddress.getByName("192.168.50.25"), 24))
+        assertFalse(inPhoneSettingsSubnet(local, InetAddress.getByName("192.168.51.25"), 24))
+        assertFalse(inPhoneSettingsSubnet(local, InetAddress.getByName("127.0.0.1"), 24))
+    }
+}

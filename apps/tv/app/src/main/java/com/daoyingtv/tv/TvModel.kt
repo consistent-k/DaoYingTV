@@ -23,6 +23,9 @@ import com.daoyingtv.tv.data.ServiceAuthRequired
 import com.daoyingtv.tv.data.ServiceSession
 import com.daoyingtv.tv.data.SitePasswordRejected
 import com.daoyingtv.tv.data.SourceImport
+import com.daoyingtv.tv.data.SourceHealth
+import com.daoyingtv.tv.data.SourceProbe
+import com.daoyingtv.tv.data.SourceScanProgress
 import com.daoyingtv.tv.data.SourceSubscription
 import com.daoyingtv.tv.data.SourceTransfer
 import com.daoyingtv.tv.data.ProgressKeys
@@ -30,6 +33,10 @@ import com.daoyingtv.tv.data.TmdbDetail
 import com.daoyingtv.tv.data.TvNetwork
 import com.daoyingtv.tv.data.TvPlaybackRates
 import com.daoyingtv.tv.data.TvSource
+import com.daoyingtv.tv.data.CmsClient
+import com.daoyingtv.tv.data.matchLocalCms
+import com.daoyingtv.tv.data.measuredLatency
+import com.daoyingtv.tv.data.sortedByLatency
 import com.daoyingtv.tv.data.DaoYingApi
 import com.daoyingtv.tv.data.DaoYingException
 import com.daoyingtv.tv.data.WatchStatus
@@ -44,6 +51,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl
 
 enum class Screen { Home, Cms, Discover, Search, Favorites, History, Setup, Detail, Playback }
@@ -64,7 +72,7 @@ data class CatalogState(
 
 data class Selection(val lineIndex: Int, val episodeIndex: Int)
 internal data class PlaybackSession(
-    val title: String, val url: HttpUrl, val key: ProgressKeys?, val positionMs: Long, val record: HistoryEntry, val serverKey: String
+    val title: String, val url: HttpUrl, val key: ProgressKeys?, val positionMs: Long, val record: HistoryEntry, val libraryKey: String
 )
 
 private data class Place(
@@ -84,14 +92,26 @@ class TvModel(application: Application) : AndroidViewModel(application) {
     var needsServicePassword by mutableStateOf(false)
         private set
     private val historyTrail = ArrayDeque<Place>()
-    private var place by mutableStateOf(Place(Screen.Setup))
-    private var server: HttpUrl? = null
+    private var place by mutableStateOf(Place(Screen.Cms))
+    private var server by mutableStateOf<HttpUrl?>(null)
+    private val libraryKey = library.stableLibraryKey
+    private var connectionJob: Job? = null
+    private var started = false
+    private var startupHomeEligible = true
+    var connecting by mutableStateOf(false)
+        private set
+    var serviceError by mutableStateOf<String?>(null)
+        private set
+    var aiSummaryEnabled by mutableStateOf<Boolean?>(null)
+        private set
+    val aiSummary get() = connected && aiSummaryEnabled != false
     private var task: Job? = null
 
     val screen: Screen get() = place.screen
     val card: Card? get() = place.card
     val focusKey: String? get() = place.focusKey
     val connected: Boolean get() = server != null
+    internal val savedServiceAddress: String get() = library.server
 
     var serverInput by mutableStateOf(library.server)
         private set
@@ -101,8 +121,14 @@ class TvModel(application: Application) : AndroidViewModel(application) {
         private set
     val enabledSources get() = sources.filter { it.enabled }
     val activeSource get() = enabledSources.firstOrNull { it.id == sourceId } ?: enabledSources.firstOrNull()
-    var sourceHealth by mutableStateOf<Map<String, String>>(emptyMap())
+    private var sourceHealth by mutableStateOf<Map<String, SourceProbe>>(emptyMap())
+    var sourceScanProgress by mutableStateOf<SourceScanProgress?>(null)
         private set
+    val checkingSources: Boolean get() = sourceScanProgress != null
+    val canSortSourcesByLatency: Boolean get() = !checkingSources && sources.any { sourceHealth.measuredLatency(it) != null }
+
+    internal fun sourceHealthFor(source: TvSource): SourceHealth? =
+        sourceHealth[source.id]?.takeIf { it.url == source.url }?.health
     var subscriptions by mutableStateOf(library.subscriptions())
         private set
     var sourceFeedback by mutableStateOf<String?>(null)
@@ -140,9 +166,9 @@ class TvModel(application: Application) : AndroidViewModel(application) {
         private set
     var searchHistory by mutableStateOf(library.searchHistory)
         private set
-    var favorites by mutableStateOf(emptyList<FavoriteRecord>())
+    var favorites by mutableStateOf(library.favorites(libraryKey))
         private set
-    var history by mutableStateOf(emptyList<HistoryEntry>())
+    var history by mutableStateOf(library.history(libraryKey))
         private set
     var details by mutableStateOf<Detail?>(null)
         private set
@@ -178,15 +204,17 @@ class TvModel(application: Application) : AndroidViewModel(application) {
         private set
 
     fun start(debugServer: String?, debugSource: String?) {
-        if (connected || task?.isActive == true) return
-        if (BuildConfig.DEBUG && debugServer != null && debugSource != null) {
-            serverInput = debugServer
+        if (started) return
+        started = true
+        if (BuildConfig.DEBUG && debugServer != null) serverInput = debugServer
+        if (BuildConfig.DEBUG && debugSource != null) {
             TvNetwork.parseAddress(debugSource)?.let { url ->
                 if (sources.none { it.url == url }) sources = sources + library.createSource("测试片源", url)
                 sourceId = sources.first { it.url == url }.id
             }
         }
-        if (serverInput.isNotBlank()) connect(serverInput)
+        refresh()
+        if (serverInput.isNotBlank()) connect(serverInput, openHome = true)
     }
 
     fun settings() = navigate(Screen.Setup)
@@ -212,57 +240,78 @@ class TvModel(application: Application) : AndroidViewModel(application) {
         library.rate = value
     }
 
-    fun connect(address: String, password: String? = null) {
+    fun connect(address: String, password: String? = null, openHome: Boolean = false) {
         val target = address.trim()
-        if (target != serverInput) needsServicePassword = false
-        serverInput = target
-        val url = TvNetwork.parseAddress(serverInput)
+        val url = TvNetwork.parseAddress(target)
         if (url == null || url.query != null) {
-            error = "请填写有效的服务地址"
+            serviceError = "请填写有效的服务地址"
             return
         }
-        if (url != server) cancelSourceScan()
-        load {
-            val saved = if (password == null) sessions.read(url.toString()) else null
-            val token = try {
-                if (password != null) DaoYingApi(Profile(url)).authenticate(password)
-                else saved
-            } catch (e: SitePasswordRejected) {
-                needsServicePassword = true
+        if (target != serverInput) needsServicePassword = false
+        serverInput = target
+        connectionJob?.cancel()
+        serviceError = null
+        connecting = true
+        connectionJob = viewModelScope.launch {
+            try {
+                val saved = if (password == null) sessions.read(url.toString()) else null
+                val token = if (password != null) DaoYingApi(Profile(url)).authenticate(password) else saved
+                val config = DaoYingApi(Profile(url, serviceToken = token)).verify()
+                if (token != null) sessions.save(url.toString(), token) else sessions.clear()
+                resetServiceFeatures()
+                serviceToken = token
+                needsServicePassword = false
+                server = url
+                tmdb = config.tmdb
+                aiSummaryEnabled = config.ai
+                persistProfile()
+                if (openHome && startupHomeEligible && tmdb && screen == Screen.Cms) home()
+            } catch (e: CancellationException) {
                 throw e
+            } catch (e: Exception) {
+                if (e is ServiceAuthRequired || e is SitePasswordRejected) {
+                    needsServicePassword = true
+                    if (server == null || server == url) {
+                        sessions.clear()
+                        resetServiceFeatures()
+                    }
+                }
+                serviceError = if (e is DaoYingException) e.message else "无法连接倒映TV 服务，请检查地址和网络。"
+            } finally {
+                if (isActive) connecting = false
             }
-            val config = try {
-                DaoYingApi(Profile(url, serviceToken = token)).verify()
-            } catch (e: ServiceAuthRequired) {
-                needsServicePassword = true
-                if (url == server) { serviceToken = null; server = null }
-                if (saved != null) sessions.clear()
-                throw e
-            }
-            if (url != server) {
-                cancelSourceScan()
-                sourceHealth = emptyMap()
-            }
-            if (token != null) sessions.save(url.toString(), token) else sessions.clear()
-            serviceToken = token
-            needsServicePassword = false
-            server = url
-            tmdb = config.tmdb
-            if (!tmdb) searchMode = SearchMode.Cms
-            persistProfile()
-            favorites = library.favorites(url.toString())
-            history = library.history(url.toString())
-            discoverHome = null
-            recommendations = emptyList()
-            recommendationKey = emptyList()
-            recommendationJob?.cancel()
-            cms = CatalogState()
-            search = CatalogState()
-            discovery = CatalogState()
-            historyTrail.clear()
-            place = Place(if (tmdb) Screen.Home else Screen.Cms)
-            loadHome()
         }
+    }
+
+    fun disconnectService() {
+        connectionJob?.cancel()
+        connecting = false
+        sessions.clear()
+        resetServiceFeatures()
+        needsServicePassword = false
+        serviceError = null
+        serverInput = ""
+        persistProfile()
+    }
+
+    private fun resetServiceFeatures() {
+        server = null
+        serviceToken = null
+        tmdb = false
+        aiSummaryEnabled = null
+        if (searchMode == SearchMode.Tmdb) {
+            if (screen == Screen.Search) cancelTask()
+            searchMode = SearchMode.Cms
+            search = CatalogState()
+        }
+        discoverHome = null
+        discovery = CatalogState()
+        recommendations = emptyList()
+        recommendationKey = emptyList()
+        recommendationJob?.cancel()
+        summaryCache.clear()
+        if (screen == Screen.Home || screen == Screen.Discover ||
+            screen == Screen.Detail && card?.kind != "cms") home()
     }
 
     fun saveSource(id: String?, name: String, address: String): Boolean {
@@ -309,35 +358,60 @@ class TvModel(application: Application) : AndroidViewModel(application) {
         persistProfile()
     }
 
-    private fun cancelSourceScan() {
+    fun sortSourcesByLatency() {
+        if (!canSortSourcesByLatency) return
+        val current = activeSource?.id
+        sources = sources.sortedByLatency(sourceHealth)
+        if (current != null) sourceId = current
+        persistProfile()
+        sourceFeedback = "已按接口延迟排序"
+    }
+
+    fun cancelSourceScan() {
         scanJob?.cancel()
         scanJob = null
-        sourceHealth = sourceHealth.filterValues { it != "检测中" }
+        sourceScanProgress = null
+        sourceHealth = sourceHealth.filterValues { it.health != SourceHealth.Queued && it.health != SourceHealth.Checking }
     }
 
     fun checkSources(one: TvSource? = null) {
-        val endpoint = server ?: return
-        val token = serviceToken
-        val targets = one?.let { listOf(it) } ?: enabledSources
+        if (checkingSources) return
+        val targets = one?.let(::listOf) ?: enabledSources
         if (targets.isEmpty()) return
-        cancelSourceScan()
-        sourceHealth = sourceHealth + targets.associate { it.id to "检测中" }
+        sourceScanProgress = SourceScanProgress(completed = 0, total = targets.size)
+        sourceHealth = sourceHealth + targets.associate { it.id to SourceProbe(it.url, SourceHealth.Queued) }
+        val scanStart = android.os.SystemClock.elapsedRealtime()
         scanJob = viewModelScope.launch {
-            coroutineScope {
-                val limit = Semaphore(3)
-                targets.map { source ->
-                    async {
-                        limit.withPermit {
-                            val start = android.os.SystemClock.elapsedRealtime()
-                            val status = try {
-                                DaoYingApi(serviceProfile(endpoint, source, token)).categories()
-                                "可达 · " + (android.os.SystemClock.elapsedRealtime() - start) + " ms"
-                            } catch (e: CancellationException) { throw e }
-                            catch (_: Exception) { "不可达" }
-                            sourceHealth = sourceHealth + (source.id to status)
+            try {
+                coroutineScope {
+                    val limit = Semaphore(6)
+                    targets.map { source ->
+                        async {
+                            limit.withPermit {
+                                sourceHealth = sourceHealth + (source.id to SourceProbe(source.url, SourceHealth.Checking))
+                                val start = android.os.SystemClock.elapsedRealtime()
+                                val status = try {
+                                    withTimeoutOrNull(10_000) {
+                                        cmsClient(source).categories()
+                                        SourceHealth.Reachable(android.os.SystemClock.elapsedRealtime() - start)
+                                    } ?: SourceHealth.Unreachable
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    SourceHealth.Unreachable
+                                }
+                                sourceHealth = sourceHealth + (source.id to SourceProbe(source.url, status))
+                                sourceScanProgress = sourceScanProgress?.let { it.copy(completed = it.completed + 1) }
+                            }
                         }
-                    }
-                }.awaitAll()
+                    }.awaitAll()
+                }
+                val reachable = targets.count { sourceHealth.measuredLatency(it) != null }
+                val duration = android.os.SystemClock.elapsedRealtime() - scanStart
+                probe("source scan complete total=${targets.size} reachable=$reachable elapsedMs=$duration")
+            } finally {
+                // A cancelled run must not overwrite a new scan or its results.
+                if (isActive) sourceScanProgress = null
             }
         }
     }
@@ -346,10 +420,13 @@ class TvModel(application: Application) : AndroidViewModel(application) {
 
     fun importSourceJson(raw: String) {
         try {
-            val incoming = SourceTransfer.parse(raw)
-            val count = mergeSources(incoming)
-            sourceFeedback = "已合并 " + count + " 个本地源"
+            mergeSourceJson(raw)
         } catch (e: DaoYingException) { sourceFeedback = e.message }
+    }
+
+    internal fun mergeSourceJson(raw: String) {
+        val count = mergeSources(SourceTransfer.parse(raw))
+        sourceFeedback = "已合并 " + count + " 个本地源，已保存到电视。"
     }
 
     fun importSourceUrl(address: String) {
@@ -414,6 +491,7 @@ class TvModel(application: Application) : AndroidViewModel(application) {
 
     fun pickSource(id: String) {
         if (id.isNotEmpty() && enabledSources.none { it.id == id }) return
+        startupHomeEligible = false
         sourceId = id
         cms = CatalogState()
         persistProfile()
@@ -423,6 +501,7 @@ class TvModel(application: Application) : AndroidViewModel(application) {
     fun home() = navigate(if (tmdb) Screen.Home else Screen.Cms)
 
     fun navigate(target: Screen) {
+        startupHomeEligible = false
         val actual = if (target == Screen.Home && !tmdb) Screen.Cms else target
         if (screen == actual) return
         enter(Place(actual), rememberOrigin = false)
@@ -444,10 +523,10 @@ class TvModel(application: Application) : AndroidViewModel(application) {
             }
             Screen.Cms -> {
                 val source = activeSource ?: return
-                val client = api(source) ?: return
+                val client = cmsClient(source)
                 val categories = client.categories()
                 val data = client.catalog(null, "", 1)
-                cms = CatalogState(categories = categories, cards = data.items)
+                cms = CatalogState(categories = categories, cards = data.items, lastPage = data.totalPages)
                 probe("home loaded cards=" + data.items.size)
             }
             else -> Unit
@@ -478,7 +557,8 @@ class TvModel(application: Application) : AndroidViewModel(application) {
 
     fun browse(category: String?) {
         val source = activeSource ?: return
-        val client = api(source) ?: return
+        startupHomeEligible = false
+        val client = cmsClient(source)
         load {
             val result = client.catalog(category, "", 1)
             cms = cms.copy(category = category, cards = result.items, page = 1, lastPage = result.totalPages)
@@ -533,12 +613,12 @@ class TvModel(application: Application) : AndroidViewModel(application) {
             search = CatalogState()
             return
         }
-        val client = api() ?: return
         val targets = enabledSources.filter { searchSourceId == null || it.id == searchSourceId }
         val mode = searchMode
         search = search.copy(query = value, page = page)
         load {
             search = if (mode == SearchMode.Tmdb) {
+                val client = api() ?: return@load
                 val result = client.tmdbPage("movie", null, value, page)
                 CatalogState(cards = result.items, page = page, lastPage = result.totalPages, query = value, feedback = "找到 " + result.items.size + " 部作品")
             } else {
@@ -548,7 +628,7 @@ class TvModel(application: Application) : AndroidViewModel(application) {
                     targets.map { target ->
                         async {
                             limit.withPermit {
-                                try { api(target)?.catalog(null, value, page) }
+                                try { cmsClient(target).catalog(null, value, page) }
                                 catch (e: CancellationException) { throw e }
                                 catch (_: Exception) { null }
                             }
@@ -572,11 +652,18 @@ class TvModel(application: Application) : AndroidViewModel(application) {
         val current = when (screen) { Screen.Search -> search; Screen.Discover -> discovery; else -> cms }
         val target = current.page + delta
         if (target < 1 || delta > 0 && !current.hasNext) return
+        startupHomeEligible = false
         if (screen == Screen.Search) { search(current.query, target); return }
         val forDiscover = screen == Screen.Discover
-        val client = (if (forDiscover) api() else api(activeSource ?: return)) ?: return
+        val browseSource = activeSource
         load {
-            val result = if (forDiscover) client.tmdbPage(discoveryType, current.category, "", target, discoveryFilter) else client.catalog(current.category, "", target)
+            val result = if (forDiscover) {
+                val client = api() ?: return@load
+                client.tmdbPage(discoveryType, current.category, "", target, discoveryFilter)
+            } else {
+                val source = browseSource ?: return@load
+                cmsClient(source).catalog(current.category, "", target)
+            }
             val state = current.copy(cards = result.items, page = target, lastPage = result.totalPages)
             if (forDiscover) discovery = state else cms = state
             place = place.copy(focusKey = null)
@@ -607,7 +694,11 @@ class TvModel(application: Application) : AndroidViewModel(application) {
         selection = null
         lineIndex = 0
         if (item.kind != "cms") {
-            val client = api() ?: return
+            val client = api()?.takeIf { tmdb }
+            if (client == null) {
+                error = "请在设置中连接启用了 TMDB 的倒映TV 服务"
+                return
+            }
             load {
                 val result = client.tmdbDetail(item)
                 tmdbDetails = result
@@ -617,7 +708,7 @@ class TvModel(application: Application) : AndroidViewModel(application) {
         } else {
             val source = enabledSources.firstOrNull { it.id == item.sourceId }
             if (source == null) { error = "该视频源已移除或停用，可前往设置检查"; return }
-            val client = api(source) ?: return
+            val client = cmsClient(source)
             load {
                 details = client.detail(item.id)
                 applyResume()
@@ -684,14 +775,13 @@ class TvModel(application: Application) : AndroidViewModel(application) {
         matches = emptyList()
         matchError = null
         matchBusy = false
-        val client = api() ?: return
         val targets = enabledSources
         if (targets.isEmpty()) return
         val requestedSeason = season
         matchBusy = true
         matchJob = viewModelScope.launch {
             try {
-                client.matchStream(item, targets, requestedSeason).collect { matches = it }
+                matchLocalCms(item, targets, requestedSeason, ::cmsClient).collect { matches = it }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -715,6 +805,7 @@ class TvModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun summarize(detail: Detail, onText: (String) -> Unit) {
         val endpoint = server ?: throw DaoYingException("请先连接服务")
+        if (aiSummaryEnabled == false) throw DaoYingException("请在倒映TV 服务端开启 AI 总结")
         val key = Triple(endpoint.toString(), card?.key.orEmpty(), detail.synopsis)
         summaryCache[key]?.let { onText(it); return }
         var result = ""
@@ -743,14 +834,11 @@ class TvModel(application: Application) : AndroidViewModel(application) {
         val line = detail.lines.getOrNull(lineIndex) ?: return
         val episode = line.episodes.getOrNull(index) ?: return
         val key = historyKey(line, episode)
-        val source = enabledSources.firstOrNull { it.id == item.sourceId } ?: return
-        val client = api(source) ?: return
-        val serverKey = server?.toString() ?: return
         load {
-            val address = client.playback(line, episode)
+            val address = CmsClient.playback(episode)
             selection = Selection(lineIndex, index)
             playback = PlaybackSession(detail.title + " · " + episode.name, address, key,
-                key?.let(library::position) ?: 0L, HistoryEntry(item.copy(poster = detail.poster ?: item.poster), line.name, episode.name, 0, 0, place.tmdbSeed), serverKey)
+                key?.let(library::position) ?: 0L, HistoryEntry(item.copy(poster = detail.poster ?: item.poster), line.name, episode.name, 0, 0, place.tmdbSeed), libraryKey)
             place = place.copy(screen = Screen.Playback)
         }
     }
@@ -761,17 +849,16 @@ class TvModel(application: Application) : AndroidViewModel(application) {
         val position = if (finished || durationMs > 0 && durationMs - positionMs < 1_500L) 0L else positionMs
         library.savePosition(key, position)
         val entry = session.record.copy(positionMs = position, durationMs = durationMs)
-        val prior = if (session.serverKey == server?.toString()) history else library.history(session.serverKey)
-        val next = listOf(entry) + prior.filterNot { it.card.key == entry.card.key }
-        library.saveHistory(session.serverKey, next)
-        if (session.serverKey == server?.toString()) history = next.take(80)
+        val next = listOf(entry) + history.filterNot { it.card.key == entry.card.key }
+        library.saveHistory(session.libraryKey, next)
+        history = next.take(80)
     }
 
     fun favorite(): Boolean = card?.let { item -> favorites.any { it.card.key == item.key } } ?: false
 
     fun toggleFavorite() {
         val item = card ?: return
-        val key = server?.toString() ?: return
+        val key = libraryKey
         val formatted = if (item.kind == "cms") item.copy(poster = details?.poster ?: item.poster) else tmdbDetails?.card ?: item
         val now = System.currentTimeMillis()
         favorites = if (favorite()) favorites.filterNot { it.card.key == item.key }
@@ -780,13 +867,13 @@ class TvModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun removeFavorites(keys: Set<String>) {
-        val endpoint = server?.toString() ?: return
+        val endpoint = libraryKey
         favorites = favorites.filterNot { it.card.key in keys }
         library.saveFavorites(endpoint, favorites)
     }
 
     fun changeWatchStatus(keys: Set<String>, status: WatchStatus) {
-        val endpoint = server?.toString() ?: return
+        val endpoint = libraryKey
         val now = System.currentTimeMillis()
         favorites = favorites.map {
             if (it.card.key in keys) it.copy(status = status, changedAt = now) else it
@@ -795,14 +882,14 @@ class TvModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun removeWatchRecord(card: Card) {
-        val endpoint = server?.toString() ?: return
+        val endpoint = libraryKey
         library.forgetHistory(endpoint, card)
         history = history.filterNot { it.card.key == card.key }
         library.saveHistory(endpoint, history)
     }
 
     fun clearWatchRecords() {
-        val endpoint = server?.toString() ?: return
+        val endpoint = libraryKey
         library.forgetHistory(endpoint)
         history = emptyList()
         library.saveHistory(endpoint, history)
@@ -822,7 +909,7 @@ class TvModel(application: Application) : AndroidViewModel(application) {
             else probe("catalog restored")
             return true
         }
-        if (screen in listOf(Screen.Search, Screen.Favorites, Screen.History, Screen.Discover, Screen.Setup) && connected ||
+        if (screen in listOf(Screen.Search, Screen.Favorites, Screen.History, Screen.Discover, Screen.Setup) ||
             screen == Screen.Cms && tmdb) {
             home()
             return true
@@ -831,6 +918,7 @@ class TvModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun enter(next: Place, rememberOrigin: Boolean) {
+        startupHomeEligible = false
         cancelTask()
         if (rememberOrigin) historyTrail.addLast(place) else historyTrail.clear()
         place = next
@@ -846,32 +934,30 @@ class TvModel(application: Application) : AndroidViewModel(application) {
         error = null
     }
 
-    private fun serviceProfile(endpoint: HttpUrl, source: TvSource? = null, attemptedToken: String? = serviceToken): Profile {
-        return Profile(endpoint, source, attemptedToken) {
+    private fun serviceProfile(endpoint: HttpUrl, attemptedToken: String? = serviceToken): Profile {
+        return Profile(endpoint, attemptedToken) {
             viewModelScope.launch {
                 if (server == endpoint && serviceToken == attemptedToken) {
-                    server = null
-                    serviceToken = null
                     sessions.clear()
-                    serverInput = endpoint.toString()
-                    needsServicePassword = true
-                    navigate(Screen.Setup)
-                    error = "会话已过期，请重新验证。"
+                    resetServiceFeatures()
+                    if (serverInput == endpoint.toString()) needsServicePassword = true
+                    serviceError = "会话已过期，请在设置中重新验证。"
                 }
             }
         }
     }
 
-    private fun api(source: TvSource? = null) = server?.let { DaoYingApi(serviceProfile(it, source)) }
+    private fun api() = server?.let { DaoYingApi(serviceProfile(it)) }
 
-    private fun persistProfile() = library.saveProfile(server?.toString() ?: serverInput, sources, sourceId)
+    private fun cmsClient(source: TvSource) = CmsClient(source, getApplication<Application>().resources)
+
+    private fun persistProfile() = library.saveProfile(server?.toString() ?: library.server.takeIf { serverInput.isNotBlank() }.orEmpty(), sources, sourceId)
 
     private fun historyKey(line: Line, episode: Episode): ProgressKeys? {
         val item = card ?: return null
-        val endpoint = server ?: return null
         val source = sources.firstOrNull { it.id == item.sourceId } ?: return null
         if (details?.lines?.count { it.name == line.name } != 1 || line.episodes.count { it.name == episode.name } != 1) return null
-        return ProgressKeys(endpoint.toString(), source.id, item.id, source.url.toString(), line.name, episode.name)
+        return ProgressKeys(libraryKey, source.id, item.id, source.url.toString(), line.name, episode.name)
     }
 
     private fun load(block: suspend () -> Unit) {
@@ -887,9 +973,9 @@ class TvModel(application: Application) : AndroidViewModel(application) {
             } catch (e: Exception) {
                 error = when (e) {
                     is DaoYingException -> e.message
-                    is java.net.SocketTimeoutException -> "连接超时，请检查服务地址和网络"
-                    is javax.net.ssl.SSLException -> "无法建立安全连接，请检查服务证书和地址"
-                    else -> "暂时无法连接服务，请重试"
+                    is java.net.SocketTimeoutException -> "请求超时，请检查地址和网络"
+                    is javax.net.ssl.SSLException -> "无法建立安全连接，请检查目标地址和证书"
+                    else -> "请求失败，请检查网络后重试"
                 }
                 busy = false
             }
