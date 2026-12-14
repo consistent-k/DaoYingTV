@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>倒映TV · 手机设置</title>
+  <link rel="stylesheet" href="/settings.css">
+  <script src="/settings.js" defer></script>
+</head>
+<body>
+<main>
+  <header><img class="brand" src="/tv-icon.png" width="40" height="40" alt=""><div><strong>倒映TV</strong><p>手机设置</p></div><button id="reload" type="button" hidden>刷新</button></header>
+  <p id="message" role="status" aria-live="polite"></p>
+  <section id="pair" class="card">
+    <h1>连接电视</h1><p>请输入电视「手机扫码设置」上显示的 8 位配对码。</p>
+    <form id="pair-form">
+      <label>电视配对码<input id="pin" inputmode="numeric" autocomplete="off" pattern="[0-9]{8}" maxlength="8" required></label>
+      <button class="primary" type="submit">配对</button>
+    </form>
+    <p>电视扫码页关闭后会断开。重开后请用新配对码；若地址变了，请重新扫码或输入电视显示的新地址。</p>
+  </section>
+  <p id="save-hint" hidden>表单请点对应的保存按钮；看到「已保存到电视」后可关闭电视配对窗口。</p>
+  <nav id="tabs" aria-label="设置分类" hidden></nav>
+  <section id="panel" hidden></section>
+</main>
+</body>
+</html>

@@ -25,6 +25,11 @@ class DeviceLibrary(context: Context) {
     private val progress = context.getSharedPreferences("tv-progress", Context.MODE_PRIVATE)
 
     val server: String get() = settings.getString("server", "").orEmpty()
+    // Keep the library created by older versions, independently of future service changes.
+    val stableLibraryKey: String
+        get() = settings.getString("library_scope", null) ?: server.ifBlank { "device" }.also {
+            settings.edit().putString("library_scope", it).apply()
+        }
     var dark: Boolean
         get() = settings.getString("theme", "dark") != "light"
         set(value) { settings.edit().putString("theme", if (value) "dark" else "light").apply() }

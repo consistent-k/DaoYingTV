@@ -10,7 +10,8 @@ app.get('/', (ctx) =>
         tmdb: {
             enabled: config.tmdb.enabled,
             hasToken: !!config.tmdb.apiToken
-        }
+        },
+        ai: { enabled: !!(config.ai.apiKey && config.ai.model) }
     } satisfies PublicAppConfig)
 );
 

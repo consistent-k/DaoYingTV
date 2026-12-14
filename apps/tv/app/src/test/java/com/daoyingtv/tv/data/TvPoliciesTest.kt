@@ -6,18 +6,30 @@ import org.junit.Test
 
 class TvPoliciesTest {
     @Test
-    fun plaintextIsAllowedForTheChosenServiceOriginOnly() {
-        val service = "http://personal.example:8080/prefix/".toHttpUrl()
-        val debug = "http://192.0.2.10:9999/".toHttpUrl()
-        val api = "http://personal.example:8080/prefix/api/daoyingtv/config".toHttpUrl()
-        assertTrue(isTvRequestAllowed(api, service, null))
-        assertFalse(isTvRequestAllowed(api, null, null))
-        assertFalse(isTvRequestAllowed("http://personal.example:8081/".toHttpUrl(), service, null))
-        assertFalse(isTvRequestAllowed("http://other.example:8080/".toHttpUrl(), service, null))
-        assertFalse(isTvRequestAllowed("http://user:pass@personal.example:8080/".toHttpUrl(), service, null))
-        assertFalse(isTvRequestAllowed(api, "https://personal.example:8080/".toHttpUrl(), null))
-        assertTrue(isTvRequestAllowed("https://other.example/".toHttpUrl(), service, null))
-        assertTrue(isTvRequestAllowed(debug, service, debug))
+    fun legacyServicesDoNotReportAiAvailability() {
+        assertEquals(Availability(true, null), Availability.fromFlags(true, true, null))
+        assertEquals(Availability(true, false), Availability.fromFlags(true, true, false))
+        assertEquals(Availability(false, true), Availability.fromFlags(true, false, true))
+        assertNull(Availability.fromFlags(true, true, "invalid").ai)
+    }
+
+    @Test
+    fun httpAndHttpsSourcesAreAllowedWithoutDebugSettings() {
+        assertTrue(isTvRequestAllowed("http://cms.example/".toHttpUrl()))
+        assertTrue(isTvRequestAllowed("https://cms.example/".toHttpUrl()))
+        assertEquals("http://media.example/episode.m3u8".toHttpUrl(),
+            CmsClient.playback(Episode("第1集", "http://media.example/episode.m3u8")))
+        assertFalse(isTvRequestAllowed("http://user:pass@cms.example/".toHttpUrl()))
+        assertFalse(isTvRequestAllowed("https://user:pass@cms.example/".toHttpUrl()))
+        assertNull(TvNetwork.parseAddress("ftp://cms.example/"))
+    }
+
+    @Test
+    fun publicRequestsMayFollowRedirectsButSiteRequestsMayNot() {
+        assertTrue(TvNetwork.sourceListClient.followRedirects)
+        assertTrue(TvNetwork.sourceListClient.followSslRedirects)
+        assertFalse(TvNetwork.apiClient.followRedirects)
+        assertFalse(TvNetwork.summaryClient.followRedirects)
     }
 
     @Test
