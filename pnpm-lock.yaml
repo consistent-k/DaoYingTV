@@ -5,7 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  app-builder-lib@26.18.0>@electron/get: 5.1.0
+  app-builder-lib@26.18.0>@electron/get: 5.1.1
   app-builder-lib@26.18.0>tar: 8.1.9
   node-gyp@12.4.0>tar: 8.1.3
 
@@ -509,6 +509,10 @@ packages:
 
   '@electron/get@5.1.0':
     resolution: {integrity: sha512-3kSBtG8ObcTVfXanm5vVJ6UnBLEVmVsRk1M+vGqCuMBV+XLCbJYuWQful+yIy0GQDsSlK0kHEriEHn7SPk4EnA==}
+    engines: {node: '>=22.12.0'}
+
+  '@electron/get@5.1.1':
+    resolution: {integrity: sha512-OC6XSVNXlxkG03eeyr24PwAn+omERyFlZVrUPkmtpgcqmF2WKdR3/Z7kNQG7r//wUNYVw34VtECQfFq2/vwTjg==}
     engines: {node: '>=22.12.0'}
 
   '@electron/notarize@2.5.0':
@@ -4980,6 +4984,19 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
+  '@electron/get@5.1.1(supports-color@7.1.0)':
+    dependencies:
+      debug: 4.4.3(supports-color@7.1.0)
+      env-paths: 3.0.0
+      graceful-fs: 4.2.12
+      progress: 2.0.3
+      semver: 7.8.6
+      sumchecker: 3.0.1(supports-color@7.1.0)
+    optionalDependencies:
+      undici: 7.30.5
+    transitivePeerDependencies:
+      - supports-color
+
   '@electron/notarize@2.5.0(supports-color@7.1.0)':
     dependencies:
       debug: 4.4.3(supports-color@7.1.0)
@@ -6312,7 +6329,7 @@ snapshots:
     dependencies:
       '@electron/asar': 3.4.1
       '@electron/fuses': 1.8.0
-      '@electron/get': 5.1.0(supports-color@7.1.0)
+      '@electron/get': 5.1.1(supports-color@7.1.0)
       '@electron/notarize': 2.5.0(supports-color@7.1.0)
       '@electron/osx-sign': 1.3.3(supports-color@7.1.0)
       '@electron/rebuild': 4.2.1(supports-color@7.1.0)
