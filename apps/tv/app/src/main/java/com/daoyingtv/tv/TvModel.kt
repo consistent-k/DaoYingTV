@@ -18,6 +18,7 @@ import com.daoyingtv.tv.data.FavoriteRecord
 import com.daoyingtv.tv.data.HistoryEntry
 import com.daoyingtv.tv.data.Line
 import com.daoyingtv.tv.data.Profile
+import com.daoyingtv.tv.data.Shelf
 import com.daoyingtv.tv.data.SeasonInfo
 import com.daoyingtv.tv.data.ServiceAuthRequired
 import com.daoyingtv.tv.data.ServiceSession
@@ -34,13 +35,14 @@ import com.daoyingtv.tv.data.TvNetwork
 import com.daoyingtv.tv.data.TvPlaybackRates
 import com.daoyingtv.tv.data.TvSource
 import com.daoyingtv.tv.data.CmsClient
+import com.daoyingtv.tv.data.CmsSearchSession
 import com.daoyingtv.tv.data.matchLocalCms
 import com.daoyingtv.tv.data.measuredLatency
 import com.daoyingtv.tv.data.sortedByLatency
 import com.daoyingtv.tv.data.DaoYingApi
 import com.daoyingtv.tv.data.DaoYingException
 import com.daoyingtv.tv.data.WatchStatus
-import com.daoyingtv.tv.data.groupTvSearch
+import com.daoyingtv.tv.data.searchLocalCms
 import com.daoyingtv.tv.data.recordTvSearch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -70,7 +72,6 @@ data class CatalogState(
     val hasNext: Boolean get() = lastPage?.let { page < it } ?: false
 }
 
-data class Selection(val lineIndex: Int, val episodeIndex: Int)
 internal data class PlaybackSession(
     val title: String, val url: HttpUrl, val key: ProgressKeys?, val positionMs: Long, val record: HistoryEntry, val libraryKey: String
 )
@@ -92,7 +93,8 @@ class TvModel(application: Application) : AndroidViewModel(application) {
     var needsServicePassword by mutableStateOf(false)
         private set
     private val historyTrail = ArrayDeque<Place>()
-    private var place by mutableStateOf(Place(Screen.Cms))
+    private var place by mutableStateOf(Place(Screen.Home))
+    private val rememberedFocus = mutableMapOf<Screen, String>()
     private var server by mutableStateOf<HttpUrl?>(null)
     private val libraryKey = library.stableLibraryKey
     private var connectionJob: Job? = null
@@ -106,10 +108,28 @@ class TvModel(application: Application) : AndroidViewModel(application) {
         private set
     val aiSummary get() = connected && aiSummaryEnabled != false
     private var task: Job? = null
+    private var cmsSearchSession: CmsSearchSession? = null
+    private var previousCmsSearch: CmsSearchSession? = null
+    private var searchPageRestorePending = false
+    var failedSearchSources by mutableStateOf(emptyList<TvSource>())
+        private set
 
     val screen: Screen get() = place.screen
     val card: Card? get() = place.card
     val focusKey: String? get() = place.focusKey
+    val navigationScreen: Screen get() = if (screen == Screen.Detail)
+        historyTrail.lastOrNull { it.screen != Screen.Detail }?.screen ?: Screen.Home else screen
+
+    fun rememberFocus(key: String) {
+        if (screen != Screen.Detail && screen != Screen.Playback) rememberedFocus[screen] = key
+        if (screen == Screen.Search && key.startsWith("Search|")) {
+            (cmsSearchSession ?: previousCmsSearch)?.lockOrder()
+            searchPageRestorePending = false
+        }
+        if (place.focusKey == key) place = place.copy(focusKey = null)
+    }
+
+    fun restoreFocus(key: String) { place = place.copy(focusKey = key) }
     val connected: Boolean get() = server != null
     internal val savedServiceAddress: String get() = library.server
 
@@ -150,6 +170,18 @@ class TvModel(application: Application) : AndroidViewModel(application) {
     private var recommendationKey: List<String> = emptyList()
     var discoverHome by mutableStateOf<DiscoverHome?>(null)
         private set
+    var domesticShelves by mutableStateOf(emptyList<Shelf>())
+        private set
+    private var domesticJob: Job? = null
+    private var domesticLoaded = false
+    var homeCms by mutableStateOf(emptyList<Card>())
+        private set
+    var homeCmsBusy by mutableStateOf(false)
+        private set
+    var homeCmsError by mutableStateOf(false)
+        private set
+    private var homeCmsJob: Job? = null
+    private var homeCmsSource: TvSource? = null
     var cms by mutableStateOf(CatalogState())
         private set
     var discovery by mutableStateOf(CatalogState())
@@ -263,9 +295,14 @@ class TvModel(application: Application) : AndroidViewModel(application) {
                 needsServicePassword = false
                 server = url
                 tmdb = config.tmdb
+                if (tmdb) {
+                    homeCmsJob?.cancel()
+                    homeCmsBusy = false
+                } else if (screen == Screen.Home) refreshHomeCms()
                 aiSummaryEnabled = config.ai
                 persistProfile()
-                if (openHome && startupHomeEligible && tmdb && screen == Screen.Cms) home()
+                if (tmdb && screen == Screen.Home) { refreshDomestic(); load { loadHome() } }
+                else if (openHome && startupHomeEligible && tmdb && screen == Screen.Cms) home()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -295,6 +332,7 @@ class TvModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun resetServiceFeatures() {
+        if (screen == Screen.Home) cancelTask()
         server = null
         serviceToken = null
         tmdb = false
@@ -305,13 +343,16 @@ class TvModel(application: Application) : AndroidViewModel(application) {
             search = CatalogState()
         }
         discoverHome = null
+        domesticJob?.cancel()
+        domesticShelves = emptyList()
+        domesticLoaded = false
         discovery = CatalogState()
         recommendations = emptyList()
         recommendationKey = emptyList()
         recommendationJob?.cancel()
         summaryCache.clear()
-        if (screen == Screen.Home || screen == Screen.Discover ||
-            screen == Screen.Detail && card?.kind != "cms") home()
+        if (screen == Screen.Discover || screen == Screen.Detail && card?.kind != "cms") home()
+        if (screen == Screen.Home) refreshHomeCms()
     }
 
     fun saveSource(id: String?, name: String, address: String): Boolean {
@@ -486,6 +527,15 @@ class TvModel(application: Application) : AndroidViewModel(application) {
         if (enabledSources.none { it.id == searchSourceId }) searchSourceId = null
         cms = CatalogState()
         search = CatalogState()
+        previousCmsSearch = null
+        failedSearchSources = emptyList()
+        homeCmsSource = null
+        homeCmsJob?.cancel()
+        homeCms = emptyList()
+        homeCmsBusy = false
+        homeCmsError = false
+        rememberedFocus.remove(Screen.Cms)
+        if (screen == Screen.Home) refreshHomeCms()
         persistProfile()
     }
 
@@ -495,29 +545,97 @@ class TvModel(application: Application) : AndroidViewModel(application) {
         sourceId = id
         cms = CatalogState()
         persistProfile()
+        homeCmsSource = null
+        homeCmsJob?.cancel()
+        homeCms = emptyList()
+        homeCmsBusy = false
+        homeCmsError = false
+        rememberedFocus.remove(Screen.Cms)
         if (screen == Screen.Cms) refresh()
+        if (screen == Screen.Home) refreshHomeCms()
     }
 
-    fun home() = navigate(if (tmdb) Screen.Home else Screen.Cms)
+    fun home() {
+        if (screen == Screen.Home) return
+        navigate(Screen.Home)
+    }
 
-    fun navigate(target: Screen) {
+    fun navigate(target: Screen, originKey: String? = null) {
         startupHomeEligible = false
-        val actual = if (target == Screen.Home && !tmdb) Screen.Cms else target
+        val actual = if (target == Screen.Discover && !tmdb) Screen.Cms else target
         if (screen == actual) return
-        enter(Place(actual), rememberOrigin = false)
-        when (actual) {
-            Screen.Home -> if (discoverHome == null) refresh() else refreshRecommendations()
+        if (originKey != null) place = place.copy(focusKey = originKey)
+        val entry = rememberedFocus[actual] ?: "entry".takeIf { originKey != null && !originKey.startsWith("nav:") }
+        enter(Place(actual, focusKey = entry), rememberOrigin = originKey != null)
+        ensurePageLoaded()
+    }
+
+    private fun ensurePageLoaded() {
+        when (screen) {
+            Screen.Home -> {
+                refreshHomeCms()
+                if (tmdb && discoverHome == null) refresh() else refreshRecommendations()
+                if (tmdb && !domesticLoaded) refreshDomestic()
+            }
             Screen.Cms -> if (cms.categories.isEmpty() && cms.cards.isEmpty()) refresh()
             Screen.Discover -> if (discovery.cards.isEmpty()) selectDiscovery(discoveryType)
             else -> Unit
         }
     }
 
-    fun refresh() = load { loadHome() }
+    fun refresh() {
+        if (screen == Screen.Home) {
+            refreshHomeCms(force = true)
+            if (tmdb) {
+                refreshDomestic(force = true)
+                load { loadHome() }
+            }
+        } else load { loadHome() }
+    }
+
+    fun refreshHomeCms(force: Boolean = false) {
+        if (tmdb) return
+        val source = activeSource
+        if (source == null) {
+            homeCmsJob?.cancel()
+            homeCmsSource = null
+            homeCms = emptyList()
+            homeCmsBusy = false
+            homeCmsError = false
+            return
+        }
+        if (!force && source == homeCmsSource && (homeCms.isNotEmpty() || homeCmsBusy)) return
+        if (source != homeCmsSource) homeCms = emptyList()
+        homeCmsJob?.cancel()
+        homeCmsSource = source
+        homeCmsBusy = true
+        homeCmsError = false
+        homeCmsJob = viewModelScope.launch {
+            try {
+                val result = cmsClient(source).catalog(null, "", 1)
+                if (homeCmsSource == source) homeCms = result.items.take(20)
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { if (homeCmsSource == source) homeCmsError = true }
+            finally { if (isActive && homeCmsSource == source) homeCmsBusy = false }
+        }
+    }
+
+    private fun refreshDomestic(force: Boolean = false) {
+        val client = api()?.takeIf { tmdb } ?: return
+        if (!force && (domesticLoaded || domesticJob?.isActive == true)) return
+        domesticJob?.cancel()
+        domesticJob = viewModelScope.launch {
+            try {
+                domesticShelves = client.domesticShelves()
+                domesticLoaded = domesticShelves.isNotEmpty()
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { /* Other home sections stay usable. */ }
+        }
+    }
 
     private suspend fun loadHome() {
         when (screen) {
-            Screen.Home -> {
+            Screen.Home -> if (tmdb) {
                 discoverHome = api()?.discoverHome()
                 refreshRecommendations()
             }
@@ -527,7 +645,7 @@ class TvModel(application: Application) : AndroidViewModel(application) {
                 val categories = client.categories()
                 val data = client.catalog(null, "", 1)
                 cms = CatalogState(categories = categories, cards = data.items, lastPage = data.totalPages)
-                probe("home loaded cards=" + data.items.size)
+                probe("CMS catalog loaded")
             }
             else -> Unit
         }
@@ -584,6 +702,9 @@ class TvModel(application: Application) : AndroidViewModel(application) {
         cancelTask()
         searchMode = mode
         search = CatalogState()
+        previousCmsSearch = null
+        failedSearchSources = emptyList()
+        rememberedFocus.remove(Screen.Search)
     }
 
     fun scopeSearch(id: String?) {
@@ -606,54 +727,90 @@ class TvModel(application: Application) : AndroidViewModel(application) {
         library.searchHistory = records
     }
 
-    fun search(query: String, page: Int = 1) {
+    fun search(query: String, page: Int = 1, pageDirection: Int = 0) {
         val value = query.trim()
+        cancelTask()
+        previousCmsSearch = null
+        failedSearchSources = emptyList()
+        searchPageRestorePending = pageDirection != 0
+        rememberedFocus.remove(Screen.Search)
         if (value.isBlank()) {
-            cancelTask()
             search = CatalogState()
             return
         }
         val targets = enabledSources.filter { searchSourceId == null || it.id == searchSourceId }
         val mode = searchMode
-        search = search.copy(query = value, page = page)
+        search = CatalogState(query = value, page = page)
+        place = place.copy(focusKey = null)
         load {
-            search = if (mode == SearchMode.Tmdb) {
+            if (mode == SearchMode.Tmdb) {
                 val client = api() ?: return@load
                 val result = client.tmdbPage("movie", null, value, page)
-                CatalogState(cards = result.items, page = page, lastPage = result.totalPages, query = value, feedback = "找到 " + result.items.size + " 部作品")
+                search = CatalogState(cards = result.items, page = page, lastPage = result.totalPages, query = value,
+                    feedback = "找到 " + result.items.size + " 部作品")
+                if (searchPageRestorePending) focusCatalogPage(search.cards, Screen.Search, pageDirection)
             } else {
                 if (targets.isEmpty()) throw DaoYingException("请先在设置中添加视频源")
-                val pages = coroutineScope {
-                    val limit = Semaphore(3)
-                    targets.map { target ->
-                        async {
-                            limit.withPermit {
-                                try { cmsClient(target).catalog(null, value, page) }
-                                catch (e: CancellationException) { throw e }
-                                catch (_: Exception) { null }
-                            }
-                        }
-                    }.awaitAll()
-                }
-                val valid = pages.filterNotNull()
-                if (valid.isEmpty()) throw DaoYingException("视频源搜索失败，请检查连接或更换来源")
-                val cards = valid.flatMap { it.items }.distinctBy(Card::key)
-                val groups = groupTvSearch(cards)
-                val total = valid.mapNotNull { it.totalPages }.maxOrNull() ?: (if (cards.isNotEmpty()) page + 1 else page)
-                CatalogState(cards = groups.map { it.card }, page = page, lastPage = total, query = value,
-                    feedback = "搜索完成 · " + valid.size + "/" + targets.size + " 个源 · " + groups.size + " 部作品 / " + cards.size + " 条来源结果",
-                    groups = groups.filter { it.items.size > 1 }.associate { it.card.key to it.items })
+                val session = CmsSearchSession(value, page, targets)
+                previousCmsSearch = session
+                runCmsSearch(session, targets)
+                if (searchPageRestorePending) focusCatalogPage(search.cards, Screen.Search, pageDirection)
+                if (session.succeeded == 0) throw DaoYingException("全部 " + session.total + " 个视频源请求失败，请检查连接或更换来源")
             }
-            place = place.copy(focusKey = null)
         }
     }
 
+    private suspend fun runCmsSearch(session: CmsSearchSession, targets: List<TvSource>, retry: Boolean = false) {
+        cmsSearchSession = session
+        val activeLabel = if (retry) "重试中" else "搜索中"
+        publishCmsSearch(session, activeLabel)
+        searchLocalCms(targets) { target -> cmsClient(target).catalog(null, session.query, session.page) }.collect { result ->
+            session.accept(result)
+            publishCmsSearch(session, activeLabel)
+        }
+        cmsSearchSession = null
+        publishCmsSearch(session, if (retry) "失败源重试完成" else "搜索完成")
+    }
+
+    fun retryFailedSources(sourceId: String? = null) {
+        if (screen != Screen.Search || busy || searchMode != SearchMode.Cms) return
+        val session = previousCmsSearch ?: return
+        val targets = session.failedSources.filter { old ->
+            (sourceId == null || old.id == sourceId) && enabledSources.any { it.id == old.id && it.url == old.url }
+        }
+        if (targets.isEmpty()) return
+        session.lockOrder()
+        session.retry(targets)
+        load { runCmsSearch(session, targets, retry = true) }
+    }
+
+    private fun publishCmsSearch(session: CmsSearchSession, status: String) {
+        val groups = session.groups()
+        failedSearchSources = session.failedSources
+        search = CatalogState(cards = groups.map { it.card }, page = session.page, lastPage = session.lastPage, query = session.query,
+            feedback = "$status · 已处理 ${session.completed}/${session.total} 个源 · 成功 ${session.succeeded} · 失败 ${session.failed} · ${groups.size} 部作品 / ${session.itemCount} 条来源结果",
+            groups = groups.filter { it.items.size > 1 }.associate { it.card.key to it.items })
+    }
+
+    fun cancelSearch() {
+        if (screen != Screen.Search || !busy) return
+        val wasCms = cmsSearchSession != null
+        cancelTask()
+        if (!wasCms) search = search.copy(feedback = "搜索已取消")
+    }
+
+    private fun focusCatalogPage(cards: List<Card>, target: Screen, direction: Int) {
+        val first = if (direction > 0) cards.firstOrNull() else cards.lastOrNull()
+        place = place.copy(focusKey = first?.let { target.name + "|" + it.key } ?: "entry")
+    }
+
     fun page(delta: Int) {
+        if (busy) return
         val current = when (screen) { Screen.Search -> search; Screen.Discover -> discovery; else -> cms }
         val target = current.page + delta
         if (target < 1 || delta > 0 && !current.hasNext) return
         startupHomeEligible = false
-        if (screen == Screen.Search) { search(current.query, target); return }
+        if (screen == Screen.Search) { search(current.query, target, delta); return }
         val forDiscover = screen == Screen.Discover
         val browseSource = activeSource
         load {
@@ -666,7 +823,7 @@ class TvModel(application: Application) : AndroidViewModel(application) {
             }
             val state = current.copy(cards = result.items, page = target, lastPage = result.totalPages)
             if (forDiscover) discovery = state else cms = state
-            place = place.copy(focusKey = null)
+            focusCatalogPage(state.cards, if (forDiscover) Screen.Discover else Screen.Cms, delta)
         }
     }
 
@@ -711,6 +868,7 @@ class TvModel(application: Application) : AndroidViewModel(application) {
             val client = cmsClient(source)
             load {
                 details = client.detail(item.id)
+                lineIndex = preferredLineIndex(details?.lines.orEmpty())
                 applyResume()
                 applyRequestedEpisode()
                 probe("CMS detail loaded")
@@ -731,12 +889,15 @@ class TvModel(application: Application) : AndroidViewModel(application) {
         val number = requestedEpisode ?: return
         val lines = details?.lines ?: return
         val pattern = Regex("(?i)^(?:第\\s*0*" + number + "\\s*[集话話]|(?:ep(?:isode)?\\s*)?0*" + number + ")$")
-        for ((index, line) in lines.withIndex()) {
-            val found = line.episodes.withIndex().filter { pattern.matches(it.value.name.trim()) }.singleOrNull() ?: continue
-            lineIndex = index
-            selection = Selection(index, found.index)
-            return
+        val candidates = lines.mapIndexedNotNull { index, line ->
+            val found = line.episodes.withIndex().filter { pattern.matches(it.value.name.trim()) }.singleOrNull() ?: return@mapIndexedNotNull null
+            Selection(index, found.index)
         }
+        val preferred = candidates.firstOrNull { candidate ->
+            knownDirectVideo(lines[candidate.lineIndex].episodes[candidate.episodeIndex])
+        } ?: candidates.firstOrNull() ?: return
+        lineIndex = preferred.lineIndex
+        selection = preferred
     }
 
     fun findEpisode(number: Int) {
@@ -828,6 +989,16 @@ class TvModel(application: Application) : AndroidViewModel(application) {
         play(selected.episodeIndex + delta)
     }
 
+    internal fun playbackLineOptions(): List<PlaybackLineOption> = selection?.let { selected ->
+        com.daoyingtv.tv.playbackLineOptions(details?.lines.orEmpty(), selected)
+    } ?: emptyList()
+
+    internal fun switchPlaybackLine(target: Selection) {
+        if (screen != Screen.Playback || busy || playbackLineOptions().none { !it.selected && it.selection == target }) return
+        lineIndex = target.lineIndex
+        play(target.episodeIndex)
+    }
+
     fun play(index: Int) {
         val item = card ?: return
         val detail = details ?: return
@@ -898,19 +1069,18 @@ class TvModel(application: Application) : AndroidViewModel(application) {
     fun back(): Boolean {
         if (screen == Screen.Playback) {
             playback = null
-            place = place.copy(screen = Screen.Detail)
+            place = place.copy(screen = Screen.Detail, focusKey = "episode")
             return true
         }
-        if (screen == Screen.Detail) {
+        val previous = historyTrail.removeLastOrNull()
+        if (previous != null) {
             cancelTask()
-            val previous = historyTrail.removeLastOrNull() ?: Place(if (tmdb) Screen.Home else Screen.Cms)
             place = previous
             if (screen == Screen.Detail) fetchDetail()
-            else probe("catalog restored")
+            else ensurePageLoaded()
             return true
         }
-        if (screen in listOf(Screen.Search, Screen.Favorites, Screen.History, Screen.Discover, Screen.Setup) ||
-            screen == Screen.Cms && tmdb) {
+        if (screen != Screen.Home) {
             home()
             return true
         }
@@ -925,7 +1095,10 @@ class TvModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun cancelTask() {
+        searchPageRestorePending = false
         task?.cancel()
+        cmsSearchSession?.let { publishCmsSearch(it, "搜索已取消") }
+        cmsSearchSession = null
         seasonJob?.cancel()
         matchJob?.cancel()
         seasonInfoBusy = false

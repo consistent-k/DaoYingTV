@@ -71,7 +71,7 @@ internal class CmsClient(private val source: TvSource, resources: Resources) {
             .header("Referer", source.url.newBuilder().encodedPath("/").query(null).build().toString()).build()
         return runRequest(http, request) { response ->
             val result = try {
-                JSONObject(boundedBytes(response, 4_000_000).toString(Charsets.UTF_8).trimStart('﻿'))
+                JSONObject(boundedBytes(response, 4_000_000).toString(Charsets.UTF_8).trimStart('\uFEFF'))
             } catch (_: JSONException) {
                 throw DaoYingException("视频源没有返回有效的 CMS JSON")
             }

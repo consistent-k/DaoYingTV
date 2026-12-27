@@ -51,6 +51,31 @@ class PhoneSettingsTest {
         }
     }
 
+    @Test fun searchAndSettingsHaveSeparateAuthorizedRoutes() {
+        for (searchOnly in listOf(false, true)) {
+            assertEquals(PhoneSessionEndpoint.Pair, phoneSessionEndpoint("POST", "/api/pair", searchOnly))
+            assertEquals(PhoneSessionEndpoint.Session, phoneSessionEndpoint("GET", "/api/session", searchOnly))
+            assertNull(phoneSessionEndpoint("GET", "/api/search", searchOnly))
+            assertNull(phoneSessionEndpoint("POST", "/api/settings", searchOnly))
+        }
+        assertEquals(PhoneSessionEndpoint.Settings, phoneSessionEndpoint("GET", "/api/settings", false))
+        assertEquals(PhoneSessionEndpoint.Action, phoneSessionEndpoint("POST", "/api/action", false))
+        assertNull(phoneSessionEndpoint("POST", "/api/search", false))
+        assertEquals(PhoneSessionEndpoint.Search, phoneSessionEndpoint("POST", "/api/search", true))
+        assertNull(phoneSessionEndpoint("GET", "/api/settings", true))
+        assertNull(phoneSessionEndpoint("POST", "/api/action", true))
+    }
+
+    @Test fun phoneSearchAcceptsOnlyBoundedNonblankKeywords() {
+        assertEquals("电影 2026", phoneSearchQuery("  电影 2026  "))
+        assertEquals("a".repeat(MAX_PHONE_SEARCH_LENGTH), phoneSearchQuery("a".repeat(MAX_PHONE_SEARCH_LENGTH)))
+        assertNull(phoneSearchQuery("a".repeat(MAX_PHONE_SEARCH_LENGTH + 1)))
+        assertNull(phoneSearchQuery("  "))
+        assertNull(phoneSearchQuery("abc\nxyz"))
+        assertNull(phoneSearchQuery("abc\u0000"))
+        assertNull(phoneSearchQuery(null))
+    }
+
     @Test fun onlyPrivatePeersOnTheBoundSubnetAreAllowed() {
         val local = InetAddress.getByName("192.168.50.20") as Inet4Address
         assertTrue(inPhoneSettingsSubnet(local, InetAddress.getByName("192.168.50.25"), 24))

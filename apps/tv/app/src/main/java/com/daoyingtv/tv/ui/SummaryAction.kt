@@ -8,12 +8,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import kotlinx.coroutines.android.awaitFrame
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -35,8 +39,13 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun SummaryAction(model: TvModel, detail: Detail) {
     var open by remember(detail) { mutableStateOf(false) }
-    WebAction("AI 总结", { open = true })
-    if (open) SummaryDialog(model, detail) { open = false }
+    val trigger = remember(detail) { FocusRequester() }
+    var restore by remember(detail) { mutableStateOf(false) }
+    WebAction("AI 总结", { open = true }, Modifier.focusRequester(trigger))
+    if (open) SummaryDialog(model, detail) { open = false; restore = true }
+    LaunchedEffect(open, restore) {
+        if (!open && restore) { awaitFrame(); runCatching { trigger.requestFocus() }; restore = false }
+    }
 }
 
 @Composable
@@ -47,13 +56,14 @@ private fun SummaryDialog(model: TvModel, detail: Detail, close: () -> Unit) {
     var text by remember { mutableStateOf("") }
     var complete by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    val closeButton = remember { FocusRequester() }
     TvDialog("AI 总结", close) {
         Text(detail.title + " · 根据片源简介生成，仅供参考。", color = p.secondary, fontSize = 14.sp)
         if (busy) Text("正在生成…", color = p.secondary, fontSize = 14.sp)
         error?.let { Text(it, color = p.error, fontSize = 14.sp) }
         if (text.isNotEmpty()) SummaryContent(text)
         TvDialogActions {
-            WebAction(if (busy) "停止并关闭" else "关闭", close)
+            WebAction(if (busy) "停止并关闭" else "关闭", close, Modifier.focusRequester(closeButton))
             if (!complete) WebAction(if (error == null) "生成总结" else "重试", {
                 if (!busy) {
                     busy = true
@@ -72,6 +82,10 @@ private fun SummaryDialog(model: TvModel, detail: Detail, close: () -> Unit) {
                 }
             }, enabled = !busy)
         }
+        LaunchedEffect(busy) {
+            if (busy) { awaitFrame(); runCatching { closeButton.requestFocus() } }
+        }
+        LaunchedEffect(closeButton) { awaitFrame(); runCatching { closeButton.requestFocus() } }
     }
 }
 

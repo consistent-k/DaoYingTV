@@ -1,4 +1,4 @@
-/* global AbortController, FileReader, URLSearchParams, clearTimeout, document, fetch, history, location, sessionStorage, setInterval, setTimeout, window */
+/* global createPhoneSession, phonePairProof, FileReader, clearTimeout, document, setInterval, setTimeout, window */
 'use strict';
 const $ = (id) => document.getElementById(id);
 const tabs = [
@@ -8,19 +8,14 @@ const tabs = [
     ['appearance', '外观'],
     ['about', '关于']
 ];
-let key = '',
-    state = null,
+const session = createPhoneSession('dy-phone-token');
+let state = null,
     tab = 'sources',
     saving = false,
     polling = false,
     failures = 0,
     filter = '';
 const disconnected = '电视配对已断开。请在电视重新打开扫码页；地址不变可在此填新配对码，地址变了就重新扫码。';
-try {
-    key = sessionStorage.getItem('dy-phone-token') || '';
-} catch (_) {
-    // Pairing still works in memory when browser storage is blocked.
-}
 function node(tag, text, cls) {
     const e = document.createElement(tag);
     if (text !== undefined) e.textContent = text;
@@ -31,42 +26,10 @@ function message(text, bad = false) {
     $('message').textContent = text;
     $('message').className = bad ? 'bad' : '';
 }
-async function api(path, body) {
-    const headers = {};
-    if (key) headers.Authorization = 'Bearer ' + key;
-    if (body !== undefined) headers['Content-Type'] = 'application/json';
-    const controller = new AbortController(),
-        timer = setTimeout(() => controller.abort(), 8000);
-    let response, json;
-    try {
-        response = await fetch(path, {
-            method: body === undefined ? 'GET' : 'POST',
-            headers,
-            body: body === undefined ? undefined : JSON.stringify(body),
-            cache: 'no-store',
-            credentials: 'omit',
-            redirect: 'error',
-            signal: controller.signal
-        });
-        json = await response.json();
-    } finally {
-        clearTimeout(timer);
-    }
-    if (!response.ok) {
-        const error = new Error(json.error || '请求未完成');
-        error.status = response.status;
-        throw error;
-    }
-    return json;
-}
+const api = session.request;
 function pairPage(error) {
-    key = '';
+    session.clear();
     state = null;
-    try {
-        sessionStorage.removeItem('dy-phone-token');
-    } catch (_) {
-        // Pairing still works in memory when browser storage is blocked.
-    }
     $('pair').hidden = false;
     $('panel').hidden = $('tabs').hidden = $('reload').hidden = $('save-hint').hidden = true;
     if (error) message(error, true);
@@ -94,12 +57,7 @@ async function pair(proof) {
     if (saving) return;
     saving = true;
     try {
-        key = (await api('/api/pair', { proof })).token;
-        try {
-            sessionStorage.setItem('dy-phone-token', key);
-        } catch (_) {
-            // Pairing still works in memory when browser storage is blocked.
-        }
+        await session.pair(proof);
         message('已连接电视');
         await load();
     } catch (e) {
@@ -412,21 +370,20 @@ $('pair-form').addEventListener('submit', (e) => {
     pair($('pin').value.trim());
     $('pin').value = '';
 });
-const qr = new URLSearchParams(location.hash.slice(1)).get('pair');
-if (location.hash) history.replaceState(null, '', location.pathname);
+const qr = phonePairProof();
 if (qr) pair(qr);
-else if (key) load();
+else if (session.key) load();
 setInterval(async () => {
-    if (!key || !state || saving || polling || document.hidden) return;
-    const checkingKey = key;
+    if (!session.key || !state || saving || polling || document.hidden) return;
+    const checkingKey = session.key;
     polling = true;
     try {
         await api('/api/session');
-        if (key !== checkingKey) return;
+        if (session.key !== checkingKey) return;
         failures = 0;
         if (!$('source-import')?.open && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) && (state.scan || state.service.connecting || state.sourceBusy)) await load(true);
     } catch (e) {
-        if (key === checkingKey && (e.status === 401 || ++failures >= 2)) pairPage(disconnected);
+        if (session.key === checkingKey && (e.status === 401 || ++failures >= 2)) pairPage(disconnected);
     } finally {
         polling = false;
     }

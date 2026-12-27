@@ -6,6 +6,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,7 +30,9 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -56,6 +59,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import com.daoyingtv.tv.data.TvNetwork
+import com.daoyingtv.tv.data.isMissingTrustAnchor
+import com.daoyingtv.tv.probe
 import kotlinx.coroutines.CancellationException
 import kotlin.math.cos
 import kotlin.math.sin
@@ -79,6 +84,31 @@ private val Dark = WebPalette(
 )
 private val LocalWebPalette = staticCompositionLocalOf { Light }
 internal val NavTarget = staticCompositionLocalOf<FocusRequester?> { null }
+internal val HeaderTarget = staticCompositionLocalOf<FocusRequester?> { null }
+
+/** Let normal traversal find children first. A group exit is allowed only across an intended edge. */
+internal fun Modifier.directionalZone(
+    up: FocusRequester? = null,
+    down: FocusRequester? = null,
+    left: FocusRequester? = null,
+    right: FocusRequester? = null,
+    block: Set<FocusDirection> = emptySet()
+): Modifier = focusProperties {
+    onExit = {
+        val target = when (requestedFocusDirection) {
+            FocusDirection.Up -> up
+            FocusDirection.Down -> down
+            FocusDirection.Left -> left
+            FocusDirection.Right -> right
+            else -> null
+        }
+        if (target != null) {
+            if (!runCatching { target.requestFocus(requestedFocusDirection) }.getOrDefault(false)) cancelFocusChange()
+        } else if (requestedFocusDirection in block) {
+            cancelFocusChange()
+        }
+    }
+}.focusGroup()
 internal val web: WebPalette @Composable get() = LocalWebPalette.current
 
 @Composable
@@ -250,7 +280,13 @@ internal fun Artwork(
                     value = it
                 }
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { /* A missing poster does not block playback or navigation. */ }
+            catch (e: Exception) {
+                // Keep playback/navigation usable and make old-device image failures diagnosable.
+                val httpStatus = Regex("HTTP (\\d{3})").find(e.message.orEmpty())?.groupValues?.get(1)
+                val cause = generateSequence(e as Throwable) { it.cause }.take(4).joinToString("/") { it.javaClass.simpleName }
+                val provider = if (address.startsWith("https://image.tmdb.org/")) "tmdb" else "other"
+                probe("artwork failure provider=$provider cause=$cause status=${httpStatus ?: "-"} missingAnchor=${isMissingTrustAnchor(e)}")
+            }
         }
     }
     val p = web

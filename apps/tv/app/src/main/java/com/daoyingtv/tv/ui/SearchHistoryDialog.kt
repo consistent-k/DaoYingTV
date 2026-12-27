@@ -15,6 +15,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.contentDescription
@@ -33,8 +34,10 @@ internal fun SearchHistoryDialog(
     var deleteIndex by remember { mutableIntStateOf(-1) }
     val list = rememberLazyListState()
     val target = remember { FocusRequester() }
+    val clearButton = remember { FocusRequester() }
+    var restoreClear by remember { mutableStateOf(false) }
     if (confirmClear) {
-        ConfirmTvAction("清空搜索记录？", "删除此设备上的全部搜索记录。", "清空", { confirmClear = false }) {
+        ConfirmTvAction("清空搜索记录？", "删除此设备上的全部搜索记录。", "清空", { confirmClear = false; restoreClear = true }) {
             onClear()
             close()
         }
@@ -50,10 +53,10 @@ internal fun SearchHistoryDialog(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 itemsIndexed(records, key = { _, query -> query }) { row, query ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth().directionalZone(block = setOf(FocusDirection.Left, FocusDirection.Right)), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         WebAction(query, { onSearch(query) }, Modifier.weight(1f)
                             .then(if (row == index && deleteIndex < 0) Modifier.focusRequester(target) else Modifier))
-                        WebAction("删除", { deleteIndex = row; onDelete(query) },
+                        WebAction("删除", { restoreClear = false; deleteIndex = row; onDelete(query) },
                             Modifier.then(if (row == index && deleteIndex >= 0) Modifier.focusRequester(target) else Modifier)
                                 .semantics { contentDescription = "删除搜索记录：$query" },
                             look = ButtonLook.Danger)
@@ -66,9 +69,14 @@ internal fun SearchHistoryDialog(
             if (records.isNotEmpty()) WebAction("清空记录", {
                 deleteIndex = -1
                 confirmClear = true
-            }, look = ButtonLook.Danger)
+            }, Modifier.focusRequester(clearButton), look = ButtonLook.Danger)
         }
-        LaunchedEffect(records, deleteIndex) {
+        LaunchedEffect(records, deleteIndex, restoreClear) {
+            if (restoreClear && records.isNotEmpty()) {
+                awaitFrame()
+                runCatching { clearButton.requestFocus() }
+                return@LaunchedEffect
+            }
             if (records.isNotEmpty() && list.layoutInfo.visibleItemsInfo.none { it.index == index }) {
                 list.scrollToItem(index)
             }

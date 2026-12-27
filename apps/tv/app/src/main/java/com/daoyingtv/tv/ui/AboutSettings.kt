@@ -17,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -63,7 +64,7 @@ internal fun AboutSettings() {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         InfoPanel {
             Row(
-                Modifier.fillMaxWidth(),
+                Modifier.fillMaxWidth().directionalZone(left = NavTarget.current, block = setOf(FocusDirection.Right)),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
