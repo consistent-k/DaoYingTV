@@ -43,36 +43,64 @@ class TmdbDomesticShelvesTest {
     }
 
     @Test
-    fun combinedVarietyCatalogRequestsBothNumericGenresAndDeduplicates() = runBlocking {
+    fun combinedVarietyCatalogMergesAcrossIndependentPagesAndCachesBackNavigation() = runBlocking {
         val shared = entry("shared", 20.0, setOf(TMDB_REALITY_GENRE, TMDB_TALK_GENRE))
-        val reality = entry("reality", 10.0, setOf(TMDB_REALITY_GENRE))
+        val realityFirst = entry("reality-first", 35.0, setOf(TMDB_REALITY_GENRE))
+        val realitySecond = entry("reality-second", 25.0, setOf(TMDB_REALITY_GENRE))
         val talk = entry("talk", 30.0, setOf(TMDB_TALK_GENRE))
+        val late = entry("late", 1.0, setOf(TMDB_TALK_GENRE))
         val calls = mutableListOf<Pair<Int, Int>>()
-        val result = loadVarietyPage(2, "popular") { genre, page ->
+        val catalog = VarietyCatalog(DiscoverFilter(), pageSize = 2)
+        val fetch: suspend (Int, Int) -> RankedTmdbPage = { genre, page ->
             calls += genre to page
-            if (genre == TMDB_REALITY_GENRE) RankedTmdbPage(listOf(reality, shared), 2)
-            else RankedTmdbPage(listOf(talk, shared), 4)
+            when (genre to page) {
+                TMDB_REALITY_GENRE to 1 -> RankedTmdbPage(listOf(realityFirst), 3)
+                TMDB_REALITY_GENRE to 2 -> RankedTmdbPage(listOf(realitySecond), 3)
+                TMDB_REALITY_GENRE to 3 -> RankedTmdbPage(listOf(shared), 3)
+                TMDB_TALK_GENRE to 1 -> RankedTmdbPage(listOf(talk, shared), 2)
+                TMDB_TALK_GENRE to 2 -> RankedTmdbPage(listOf(late), 2)
+                else -> error("Page beyond feed end")
+            }
         }
-        assertEquals(setOf(TMDB_REALITY_GENRE to 2, TMDB_TALK_GENRE to 2), calls.toSet())
-        assertEquals(listOf(talk.card, shared.card, reality.card), result.items)
-        assertEquals(4, result.totalPages)
-        val later = loadVarietyPage(3, "popular") { genre, _ ->
-            if (genre == TMDB_REALITY_GENRE) RankedTmdbPage(emptyList(), 2) else RankedTmdbPage(listOf(talk), 4)
-        }
-        assertEquals(listOf(talk.card), later.items)
-        assertEquals(4, later.totalPages)
+        val first = catalog.page(1, fetch)
+        assertEquals(listOf(realityFirst.card, talk.card), first.items)
+        assertEquals(2, first.totalPages)
+        val second = catalog.page(2, fetch)
+        assertEquals(listOf(realitySecond.card, shared.card), second.items)
+        assertEquals(3, second.totalPages)
+        val third = catalog.page(3, fetch)
+        assertEquals(listOf(late.card), third.items)
+        assertEquals(3, third.totalPages)
+        val fetched = calls.size
+        assertEquals(first.items, catalog.page(1, fetch).items)
+        assertEquals(fetched, calls.size)
+        assertEquals(5, fetched)
+        assertEquals(5, (first.items + second.items + third.items).distinctBy(Card::key).size)
     }
 
     @Test
     fun combinedVarietyCatalogRespectsSelectedSort() = runBlocking {
         val popular = entry("popular", 50.0, firstAirDate = "2026-01-01").let { it.copy(card = it.card.copy(score = 6.0)) }
         val rated = entry("rated", 10.0, firstAirDate = "2026-11-01").let { it.copy(card = it.card.copy(score = 8.0)) }
-        suspend fun result(sort: String) = loadVarietyPage(1, sort) { genre, _ ->
+        suspend fun result(sort: String) = VarietyCatalog(DiscoverFilter(sort = sort)).page(1) { genre, _ ->
             RankedTmdbPage(listOf(if (genre == TMDB_REALITY_GENRE) popular else rated), 1)
         }.items
         assertEquals(listOf(popular.card, rated.card), result("popular"))
         assertEquals(listOf(rated.card, popular.card), result("rating"))
         assertEquals(listOf(rated.card, popular.card), result("newest"))
+    }
+
+    @Test
+    fun combinedVarietyCatalogHandlesEmptyShortFeedAndDoesNotReadPastEnd() = runBlocking {
+        val talk = entry("talk", 20.0, setOf(TMDB_TALK_GENRE))
+        val catalog = VarietyCatalog(DiscoverFilter(), pageSize = 1)
+        val result = catalog.page(1) { genre, page ->
+            assertEquals(1, page)
+            if (genre == TMDB_REALITY_GENRE) RankedTmdbPage(emptyList(), null)
+            else RankedTmdbPage(listOf(talk), 1)
+        }
+        assertEquals(listOf(talk.card), result.items)
+        assertEquals(1, result.totalPages)
     }
 
     @Test

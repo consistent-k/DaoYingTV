@@ -32,6 +32,7 @@ import com.daoyingtv.tv.data.SourceTransfer
 import com.daoyingtv.tv.data.ProgressKeys
 import com.daoyingtv.tv.data.TmdbDetail
 import com.daoyingtv.tv.data.TMDB_VARIETY_CATEGORY
+import com.daoyingtv.tv.data.VarietyCatalog
 import com.daoyingtv.tv.data.TvNetwork
 import com.daoyingtv.tv.data.TvPlaybackRates
 import com.daoyingtv.tv.data.TvSource
@@ -185,6 +186,7 @@ class TvModel(application: Application) : AndroidViewModel(application) {
     private var homeCmsSource: TvSource? = null
     var cms by mutableStateOf(CatalogState())
         private set
+    private var varietyCatalog: VarietyCatalog? = null
     var discovery by mutableStateOf(CatalogState())
         private set
     var discoveryType by mutableStateOf("movie")
@@ -348,6 +350,7 @@ class TvModel(application: Application) : AndroidViewModel(application) {
         domesticShelves = emptyList()
         domesticLoaded = false
         discovery = CatalogState()
+        varietyCatalog = null
         recommendations = emptyList()
         recommendationKey = emptyList()
         recommendationJob?.cancel()
@@ -690,12 +693,14 @@ class TvModel(application: Application) : AndroidViewModel(application) {
         val refreshGenres = type != discoveryType || discovery.categories.isEmpty()
         discoveryType = type
         discoveryFilter = filter
+        val catalog = if (type == "tv" && genre == TMDB_VARIETY_CATEGORY) VarietyCatalog(filter) else null
         load {
             val genres = if (refreshGenres) {
                 val remote = client.genres(type)
                 if (type == "tv") listOf(Category(TMDB_VARIETY_CATEGORY, "综艺")) + remote else remote
             } else discovery.categories
-            val page = client.tmdbPage(type, genre, "", 1, filter)
+            val page = if (catalog != null) client.tmdbVarietyPage(catalog, 1) else client.tmdbPage(type, genre, "", 1, filter)
+            varietyCatalog = catalog
             discovery = CatalogState(genres, genre, page.items, 1, page.totalPages)
             place = place.copy(focusKey = null)
         }
@@ -820,7 +825,10 @@ class TvModel(application: Application) : AndroidViewModel(application) {
         load {
             val result = if (forDiscover) {
                 val client = api() ?: return@load
-                client.tmdbPage(discoveryType, current.category, "", target, discoveryFilter)
+                if (current.category == TMDB_VARIETY_CATEGORY) {
+                    val catalog = varietyCatalog ?: return@load
+                    client.tmdbVarietyPage(catalog, target)
+                } else client.tmdbPage(discoveryType, current.category, "", target, discoveryFilter)
             } else {
                 val source = browseSource ?: return@load
                 cmsClient(source).catalog(current.category, "", target)

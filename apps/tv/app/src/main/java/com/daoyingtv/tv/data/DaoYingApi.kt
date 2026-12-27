@@ -275,12 +275,12 @@ class DaoYingApi(private val profile: Profile) {
     }
 
     suspend fun tmdbPage(mediaType: String, genre: String?, query: String, page: Int, filter: DiscoverFilter = DiscoverFilter()): Page {
-        if (mediaType == "tv" && genre == TMDB_VARIETY_CATEGORY && query.isBlank()) {
-            return loadVarietyPage(page, filter.sort) { id, target -> rankedTmdbPage(id.toString(), target, filter) }
-        }
         val data = tmdbPageData(mediaType, genre, query, page, filter) ?: return Page(emptyList(), null)
         return Page(data.optJSONArray("results").objects().mapNotNull { it.tmdbCard() }, data.optInt("totalPages").takeIf { it > 0 })
     }
+
+    internal suspend fun tmdbVarietyPage(catalog: VarietyCatalog, page: Int): Page =
+        catalog.page(page) { genre, target -> rankedTmdbPage(genre.toString(), target, catalog.filter) }
 
     private suspend fun rankedTmdbPage(genre: String?, page: Int, filter: DiscoverFilter): RankedTmdbPage {
         val data = tmdbPageData("tv", genre, "", page, filter)

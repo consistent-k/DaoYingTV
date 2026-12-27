@@ -35,20 +35,51 @@ internal data class DomesticTmdbEntry(
 
 internal data class RankedTmdbPage(val entries: List<DomesticTmdbEntry>, val totalPages: Int?)
 
-/** Merge the two equally paged genre feeds without sending a compound genre to older servers. */
-internal suspend fun loadVarietyPage(
-    page: Int, sort: String, fetch: suspend (genre: Int, page: Int) -> RankedTmdbPage
-): Page = coroutineScope {
-    val results = listOf(TMDB_REALITY_GENRE, TMDB_TALK_GENRE).map { genre ->
-        async { fetch(genre, page) }
-    }.awaitAll()
-    val entries = results.flatMap { it.entries }.filter { it.card.kind == "tv" }
-    val ranked = when (sort) {
-        "rating" -> entries.sortedByDescending { it.card.score.takeIf(Double::isFinite) ?: 0.0 }
-        "newest" -> entries.sortedByDescending { it.firstAirDate }
-        else -> entries.sortedByDescending { it.popularity.takeIf(Double::isFinite) ?: 0.0 }
+/**
+ * Merge ordered, independently paged numeric genre feeds. Read at most one page
+ * ahead per feed, remember emitted keys, and cache the resulting display pages.
+ * The total is a known lower bound until both feeds are exhausted.
+ */
+internal class VarietyCatalog(val filter: DiscoverFilter, private val pageSize: Int = 20) {
+    private class Cursor(val genre: Int) {
+        var next = 1
+        var exhausted = false
+        val queued = ArrayDeque<DomesticTmdbEntry>()
     }
-    Page(ranked.distinctBy { it.card.key }.map { it.card }, results.mapNotNull { it.totalPages }.maxOrNull())
+
+    private val cursors = listOf(Cursor(TMDB_REALITY_GENRE), Cursor(TMDB_TALK_GENRE))
+    private val emitted = mutableSetOf<String>()
+    private val merged = mutableListOf<Card>()
+    private val ranking = when (filter.sort) {
+        "rating" -> compareByDescending<DomesticTmdbEntry> { it.card.score.takeIf(Double::isFinite) ?: 0.0 }
+        "newest" -> compareByDescending<DomesticTmdbEntry> { it.firstAirDate }
+        else -> compareByDescending<DomesticTmdbEntry> { it.popularity.takeIf(Double::isFinite) ?: 0.0 }
+    }
+
+    suspend fun page(target: Int, fetch: suspend (genre: Int, page: Int) -> RankedTmdbPage): Page {
+        require(target > 0)
+        // One unique item beyond the requested page is enough to enable Next.
+        val needed = target * pageSize + 1
+        while (merged.size < needed) {
+            val empty = cursors.filter { it.queued.isEmpty() && !it.exhausted }
+            if (empty.isNotEmpty()) {
+                val results = coroutineScope { empty.map { cursor -> async { fetch(cursor.genre, cursor.next) } }.awaitAll() }
+                empty.zip(results).forEach { (cursor, result) ->
+                    cursor.queued.addAll(result.entries.filter { it.card.kind == "tv" }.sortedWith(ranking))
+                    cursor.exhausted = cursor.next >= 500 || (result.totalPages?.let { cursor.next >= it } ?: result.entries.isEmpty())
+                    cursor.next++
+                }
+                // A feed may return an empty filtered page before its reported end.
+                if (cursors.any { it.queued.isEmpty() && !it.exhausted }) continue
+            }
+            val next = cursors.filter { it.queued.isNotEmpty() }
+                .minWithOrNull { first, second -> ranking.compare(first.queued.first(), second.queued.first()) } ?: break
+            val entry = next.queued.removeFirst()
+            if (emitted.add(entry.card.key)) merged += entry.card
+        }
+        val knownPages = ((merged.size + pageSize - 1) / pageSize).coerceAtLeast(1)
+        return Page(merged.drop((target - 1) * pageSize).take(pageSize), knownPages)
+    }
 }
 
 /**
