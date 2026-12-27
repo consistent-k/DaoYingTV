@@ -16,5 +16,8 @@ class ArtworkRetryTest {
         assertFalse(shouldRetryArtwork(SSLHandshakeException("invalid certificate")))
         assertFalse(shouldRetryArtwork(SSLPeerUnverifiedException("hostname mismatch")))
         assertFalse(shouldRetryArtwork(UnknownHostException()))
+        assertFalse(shouldRetryArtwork(DaoYingException("服务请求失败（HTTP 404）")))
+        assertFalse(shouldRetryArtwork(DaoYingException("服务返回内容太大")))
+        assertFalse(shouldRetryArtwork(IOException("wrapped", DaoYingException("服务返回空内容"))))
     }
 }

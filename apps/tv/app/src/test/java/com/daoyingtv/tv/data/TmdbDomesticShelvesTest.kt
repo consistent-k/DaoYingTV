@@ -3,6 +3,8 @@ package com.daoyingtv.tv.data
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
@@ -38,6 +40,50 @@ class TmdbDomesticShelvesTest {
         assertEquals(listOf("国产热门剧集", "国产热门综艺"), shelves.map { it.name })
         assertEquals(listOf(drama.card), shelves[0].cards)
         assertEquals(listOf(talk.card, mixed.card, reality.card), shelves[1].cards)
+    }
+
+    @Test
+    fun combinedVarietyCatalogRequestsBothNumericGenresAndDeduplicates() = runBlocking {
+        val shared = entry("shared", 20.0, setOf(TMDB_REALITY_GENRE, TMDB_TALK_GENRE))
+        val reality = entry("reality", 10.0, setOf(TMDB_REALITY_GENRE))
+        val talk = entry("talk", 30.0, setOf(TMDB_TALK_GENRE))
+        val calls = mutableListOf<Pair<Int, Int>>()
+        val result = loadVarietyPage(2, "popular") { genre, page ->
+            calls += genre to page
+            if (genre == TMDB_REALITY_GENRE) RankedTmdbPage(listOf(reality, shared), 2)
+            else RankedTmdbPage(listOf(talk, shared), 4)
+        }
+        assertEquals(setOf(TMDB_REALITY_GENRE to 2, TMDB_TALK_GENRE to 2), calls.toSet())
+        assertEquals(listOf(talk.card, shared.card, reality.card), result.items)
+        assertEquals(4, result.totalPages)
+        val later = loadVarietyPage(3, "popular") { genre, _ ->
+            if (genre == TMDB_REALITY_GENRE) RankedTmdbPage(emptyList(), 2) else RankedTmdbPage(listOf(talk), 4)
+        }
+        assertEquals(listOf(talk.card), later.items)
+        assertEquals(4, later.totalPages)
+    }
+
+    @Test
+    fun combinedVarietyCatalogRespectsSelectedSort() = runBlocking {
+        val popular = entry("popular", 50.0, firstAirDate = "2026-01-01").let { it.copy(card = it.card.copy(score = 6.0)) }
+        val rated = entry("rated", 10.0, firstAirDate = "2026-11-01").let { it.copy(card = it.card.copy(score = 8.0)) }
+        suspend fun result(sort: String) = loadVarietyPage(1, sort) { genre, _ ->
+            RankedTmdbPage(listOf(if (genre == TMDB_REALITY_GENRE) popular else rated), 1)
+        }.items
+        assertEquals(listOf(popular.card, rated.card), result("popular"))
+        assertEquals(listOf(rated.card, popular.card), result("rating"))
+        assertEquals(listOf(rated.card, popular.card), result("newest"))
+    }
+
+    @Test
+    fun shortcutHighlightRequiresExactFilterAndCategory() {
+        val domestic = domesticFilter(today)
+        assertTrue(isDomesticShortcut("tv", TMDB_VARIETY_CATEGORY, domestic, TMDB_VARIETY_CATEGORY, today))
+        assertFalse(isDomesticShortcut("tv", TMDB_VARIETY_CATEGORY, domestic.copy(year = "2025"), TMDB_VARIETY_CATEGORY, today))
+        assertFalse(isDomesticShortcut("tv", TMDB_VARIETY_CATEGORY, domestic.copy(country = "JP"), TMDB_VARIETY_CATEGORY, today))
+        assertFalse(isDomesticShortcut("tv", TMDB_REALITY_GENRE.toString(), domestic, TMDB_VARIETY_CATEGORY, today))
+        assertFalse(isDomesticShortcut("movie", TMDB_VARIETY_CATEGORY, domestic, TMDB_VARIETY_CATEGORY, today))
+        assertTrue(isDomesticShortcut("tv", null, domestic, null, today))
     }
 
     @Test

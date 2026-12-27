@@ -26,10 +26,6 @@ import org.json.JSONObject
 import java.io.IOException
 import java.net.UnknownHostException
 import javax.net.ssl.SSLException
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -85,7 +81,7 @@ data class TmdbDetail(
     val seasons: List<Season>, val cast: List<Credit>, val related: List<Card>
 )
 data class Page(val items: List<Card>, val totalPages: Int?)
-data class Episode(val name: String, val address: String)
+data class Episode(val name: String, val address: String, val hasExplicitName: Boolean = true)
 data class Line(val name: String, val episodes: List<Episode>)
 data class Detail(val title: String, val synopsis: String, val lines: List<Line>, val poster: String?, val year: String, val genre: String, val actors: String, val director: String)
 
@@ -100,7 +96,7 @@ internal fun isTvRequestAllowed(url: HttpUrl): Boolean =
     url.username.isEmpty() && url.password.isEmpty()
 
 internal fun shouldRetryArtwork(error: IOException): Boolean =
-    generateSequence(error as Throwable) { it.cause }.none { it is SSLException || it is UnknownHostException }
+    generateSequence(error as Throwable) { it.cause }.none { it is DaoYingException || it is SSLException || it is UnknownHostException }
 
 internal object TvNetwork {
     fun parseAddress(value: String): HttpUrl? =
@@ -271,24 +267,31 @@ class DaoYingApi(private val profile: Profile) {
 
     // Optional shelves use the already deployed discovery API instead of requiring a new server.
     suspend fun domesticShelves(): List<Shelf> {
-        val today = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).apply {
-            timeZone = TimeZone.getTimeZone("Asia/Shanghai")
-        }.format(Date())
-        val filter = DiscoverFilter(year = today.take(4), country = "CN", sort = "popular")
+        val today = domesticToday()
+        val filter = domesticFilter(today)
         return loadDomesticShelves(today) { genre ->
-            tmdbPageData("tv", genre?.toString(), "", 1, filter)?.optJSONArray("results").objects().mapNotNull { item ->
-                val card = item.tmdbCard() ?: return@mapNotNull null
-                val genres = item.optJSONArray("genreIds")
-                DomesticTmdbEntry(card, if (genres == null) emptySet() else
-                    (0 until genres.length()).map { genres.optInt(it) }.filter { it > 0 }.toSet(),
-                    item.optDouble("popularity", 0.0), item.text("releaseDate"))
-            }
+            rankedTmdbPage(genre?.toString(), 1, filter).entries
         }
     }
 
     suspend fun tmdbPage(mediaType: String, genre: String?, query: String, page: Int, filter: DiscoverFilter = DiscoverFilter()): Page {
+        if (mediaType == "tv" && genre == TMDB_VARIETY_CATEGORY && query.isBlank()) {
+            return loadVarietyPage(page, filter.sort) { id, target -> rankedTmdbPage(id.toString(), target, filter) }
+        }
         val data = tmdbPageData(mediaType, genre, query, page, filter) ?: return Page(emptyList(), null)
         return Page(data.optJSONArray("results").objects().mapNotNull { it.tmdbCard() }, data.optInt("totalPages").takeIf { it > 0 })
+    }
+
+    private suspend fun rankedTmdbPage(genre: String?, page: Int, filter: DiscoverFilter): RankedTmdbPage {
+        val data = tmdbPageData("tv", genre, "", page, filter)
+        val entries = data?.optJSONArray("results").objects().mapNotNull { item ->
+            val card = item.tmdbCard() ?: return@mapNotNull null
+            val genres = item.optJSONArray("genreIds")
+            DomesticTmdbEntry(card, if (genres == null) emptySet() else
+                (0 until genres.length()).map { genres.optInt(it) }.filter { it > 0 }.toSet(),
+                item.optDouble("popularity", 0.0), item.text("releaseDate"))
+        }
+        return RankedTmdbPage(entries, data?.optInt("totalPages")?.takeIf { it > 0 })
     }
 
     private suspend fun tmdbPageData(mediaType: String, genre: String?, query: String, page: Int, filter: DiscoverFilter): JSONObject? {

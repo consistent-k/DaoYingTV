@@ -24,6 +24,7 @@ internal data class PlaybackLineOption(val selection: Selection, val label: Stri
 internal fun playbackLineOptions(lines: List<Line>, current: Selection): List<PlaybackLineOption> {
     val line = lines.getOrNull(current.lineIndex) ?: return emptyList()
     val episode = line.episodes.getOrNull(current.episodeIndex) ?: return emptyList()
+    if (!episode.hasExplicitName) return emptyList()
     val name = episode.name.trim().takeIf(String::isNotBlank) ?: return emptyList()
     if (line.episodes.count { it.name.trim() == name } != 1) return emptyList()
 
@@ -36,6 +37,7 @@ internal fun playbackLineOptions(lines: List<Line>, current: Selection): List<Pl
         if (index == current.lineIndex) return@mapIndexedNotNull null
         val match = other.episodes.withIndex().filter { it.value.name.trim() == name }.singleOrNull()
             ?: return@mapIndexedNotNull null
+        if (!match.value.hasExplicitName) return@mapIndexedNotNull null
         // Extensionless media remains selectable, but known web pages and invalid URLs do not.
         if (runCatching { CmsClient.playback(match.value) }.isFailure) return@mapIndexedNotNull null
         PlaybackLineOption(Selection(index, match.index), label(index), knownDirectVideo(match.value), false)

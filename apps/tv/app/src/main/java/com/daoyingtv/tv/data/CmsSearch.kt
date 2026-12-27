@@ -55,7 +55,7 @@ internal class CmsSearchSession(val query: String, val page: Int, private val so
     }
 
     fun lockOrder() {
-        if (fixedOrder == null) fixedOrder = groups().map { it.card.key }
+        if (fixedOrder == null) fixedOrder = groups().map { it.card.key }.takeIf { it.isNotEmpty() }
     }
 
     fun groups(): List<TvSearchGroup> {
@@ -70,7 +70,8 @@ internal class CmsSearchSession(val query: String, val page: Int, private val so
         }
         val order = fixedOrder ?: return sorted
         val byKey = sorted.associateBy { it.card.key }
-        val stable = order.mapNotNull(byKey::get) + sorted.filter { it.card.key !in order }
+        val known = order.toHashSet()
+        val stable = order.mapNotNull(byKey::get) + sorted.filter { it.card.key !in known }
         fixedOrder = stable.map { it.card.key }
         return stable
     }

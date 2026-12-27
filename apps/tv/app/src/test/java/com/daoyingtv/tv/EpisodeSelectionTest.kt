@@ -2,6 +2,7 @@ package com.daoyingtv.tv
 
 import com.daoyingtv.tv.data.Episode
 import com.daoyingtv.tv.data.Line
+import com.daoyingtv.tv.data.parseCmsLines
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -56,6 +57,15 @@ class EpisodeSelectionTest {
         assertEquals(3, choices.map { it.label }.distinct().size)
         val ambiguous = lines[0].copy(episodes = lines[0].episodes + lines[0].episodes[0])
         assertTrue(playbackLineOptions(listOf(ambiguous, lines[1]), Selection(0, 0)).isEmpty())
+    }
+
+    @Test fun synthesizedEpisodeNamesNeverConfirmSameEpisode() {
+        val separator = "$" + "$" + "$"
+        val dollar = "$"
+        val parsed = parseCmsLines("primary${separator}unlabeled${separator}named",
+            "第1集${dollar}https://example.invalid/1.mp4${separator}https://example.invalid/2.mp4${separator}第1集${dollar}https://example.invalid/alt.mp4")
+        assertEquals(listOf(Selection(0, 0), Selection(2, 0)), playbackLineOptions(parsed, Selection(0, 0)).map { it.selection })
+        assertTrue(playbackLineOptions(parsed, Selection(1, 0)).isEmpty())
     }
 
     @Test fun pageTurnsFocusToFirstOrLastActualEpisode() {

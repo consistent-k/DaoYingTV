@@ -72,6 +72,9 @@ import com.daoyingtv.tv.SearchMode
 import com.daoyingtv.tv.TvModel
 import com.daoyingtv.tv.data.Card
 import com.daoyingtv.tv.data.DiscoverFilter
+import com.daoyingtv.tv.data.TMDB_VARIETY_CATEGORY
+import com.daoyingtv.tv.data.domesticFilter
+import com.daoyingtv.tv.data.isDomesticShortcut
 import com.daoyingtv.tv.data.HistoryEntry
 import com.daoyingtv.tv.data.Shelf
 import com.daoyingtv.tv.probe
@@ -307,15 +310,17 @@ internal fun CatalogPage(model: TvModel, entry: FocusRequester) {
                         val genres = remember { FocusRequester() }
                         val filters = remember { FocusRequester() }
                         Row(Modifier.directionalZone(up = HeaderTarget.current, down = genres, left = nav, block = setOf(FocusDirection.Right)), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            val domestic = DiscoverFilter(country = "CN", year = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR).toString())
+                            val domestic = domesticFilter()
+                            val isDrama = isDomesticShortcut(model.discoveryType, state.category, model.discoveryFilter, null)
+                            val isVariety = isDomesticShortcut(model.discoveryType, state.category, model.discoveryFilter, TMDB_VARIETY_CATEGORY)
                             WebAction("电影", { model.selectDiscovery("movie", filter = DiscoverFilter()) }, Modifier.focusRequester(entry),
                                 look = if (model.discoveryType == "movie") ButtonLook.Selected else ButtonLook.Outline)
                             WebAction("剧集", { model.selectDiscovery("tv", filter = DiscoverFilter()) },
-                                look = if (model.discoveryType == "tv" && state.category != "10764" && model.discoveryFilter != domestic) ButtonLook.Selected else ButtonLook.Outline)
+                                look = if (model.discoveryType == "tv" && !isDrama && !isVariety) ButtonLook.Selected else ButtonLook.Outline)
                             WebAction("本年热门国产剧", { model.selectDiscovery("tv", filter = domestic) },
-                                look = if (model.discoveryType == "tv" && state.category == null && model.discoveryFilter == domestic) ButtonLook.Selected else ButtonLook.Outline)
-                            WebAction("本年热门综艺", { model.selectDiscovery("tv", "10764", domestic) },
-                                look = if (model.discoveryType == "tv" && state.category == "10764") ButtonLook.Selected else ButtonLook.Outline)
+                                look = if (isDrama) ButtonLook.Selected else ButtonLook.Outline)
+                            WebAction("本年热门综艺", { model.selectDiscovery("tv", TMDB_VARIETY_CATEGORY, domestic) },
+                                look = if (isVariety) ButtonLook.Selected else ButtonLook.Outline)
                         }
                         CategoryStrip(state, group = genres, up = entry, down = filters) { model.selectDiscovery(model.discoveryType, it) }
                         TvDiscoveryFilters(model, state.category, entry = filters, up = genres)

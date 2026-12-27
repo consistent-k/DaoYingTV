@@ -88,6 +88,23 @@ class CmsSearchTest {
     }
 
     @Test
+    fun retryWithNoResultsKeepsExactTitlePriority() {
+        val first = source("first")
+        val second = source("second")
+        val session = CmsSearchSession("target", 1, listOf(first, second))
+        session.accept(CmsSearchOutcome(first, null))
+        session.accept(CmsSearchOutcome(second, null))
+        session.lockOrder()
+        session.retry(session.failedSources)
+        val partial = card("1", "target extra", first.id)
+        val exact = card("2", "target", second.id)
+        session.accept(CmsSearchOutcome(first, Page(listOf(partial), 1)))
+        session.groups()
+        session.accept(CmsSearchOutcome(second, Page(listOf(exact), 1)))
+        assertEquals(listOf(exact.key, partial.key), session.groups().map { it.card.key })
+    }
+
+    @Test
     fun exactTitleIsPrioritizedAndGroupedWithoutChangingRepresentative() {
         val session = CmsSearchSession("后会友期", 1, listOf(source("first"), source("second"), source("third"), source("failed")))
         val unrelated = card("1", "后会有期", "first")

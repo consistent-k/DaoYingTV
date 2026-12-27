@@ -31,6 +31,7 @@ import com.daoyingtv.tv.data.SourceSubscription
 import com.daoyingtv.tv.data.SourceTransfer
 import com.daoyingtv.tv.data.ProgressKeys
 import com.daoyingtv.tv.data.TmdbDetail
+import com.daoyingtv.tv.data.TMDB_VARIETY_CATEGORY
 import com.daoyingtv.tv.data.TvNetwork
 import com.daoyingtv.tv.data.TvPlaybackRates
 import com.daoyingtv.tv.data.TvSource
@@ -578,7 +579,7 @@ class TvModel(application: Application) : AndroidViewModel(application) {
                 if (tmdb && !domesticLoaded) refreshDomestic()
             }
             Screen.Cms -> if (cms.categories.isEmpty() && cms.cards.isEmpty()) refresh()
-            Screen.Discover -> if (discovery.cards.isEmpty()) selectDiscovery(discoveryType)
+            Screen.Discover -> if (discovery.cards.isEmpty()) selectDiscovery(discoveryType, discovery.category)
             else -> Unit
         }
     }
@@ -690,7 +691,10 @@ class TvModel(application: Application) : AndroidViewModel(application) {
         discoveryType = type
         discoveryFilter = filter
         load {
-            val genres = if (refreshGenres) client.genres(type) else discovery.categories
+            val genres = if (refreshGenres) {
+                val remote = client.genres(type)
+                if (type == "tv") listOf(Category(TMDB_VARIETY_CATEGORY, "综艺")) + remote else remote
+            } else discovery.categories
             val page = client.tmdbPage(type, genre, "", 1, filter)
             discovery = CatalogState(genres, genre, page.items, 1, page.totalPages)
             place = place.copy(focusKey = null)
