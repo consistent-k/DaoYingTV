@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>倒映TV · 手机搜索</title>
+  <link rel="stylesheet" href="/settings.css">
+  <script src="/session.js" defer></script>
+  <script src="/search.js" defer></script>
+</head>
+<body>
+<main>
+  <header><img class="brand" src="/tv-icon.png" width="40" height="40" alt=""><div><strong>倒映TV</strong><p>手机搜索</p></div></header>
+  <p id="message" role="status" aria-live="polite"></p>
+  <section id="pair" class="card">
+    <h1>连接电视</h1><p>请输入电视「手机扫码搜索」上显示的 8 位配对码。</p>
+    <form id="pair-form">
+      <label>电视配对码<input id="pin" inputmode="numeric" autocomplete="off" pattern="[0-9]{8}" maxlength="8" required></label>
+      <button class="primary" type="submit">配对</button>
+    </form>
+    <p>扫码页关闭后会断开。重开请使用新配对码；若地址变了，请重新扫码。</p>
+  </section>
+  <section id="search" class="card" hidden>
+    <h1>在电视上搜索</h1><p>使用手机输入片名，电视会按当前搜索范围展示结果。</p>
+    <form id="search-form">
+      <label>搜索关键词<input id="query" type="search" enterkeyhint="search" autocomplete="off" maxlength="120" required placeholder="请输入电影、剧集或综艺"></label>
+      <button id="submit" class="primary" type="submit">发送到电视搜索</button>
+    </form>
+    <p>每次配对只提交一次搜索，提交后配对将自动结束。</p>
+  </section>
+</main>
+</body>
+</html>

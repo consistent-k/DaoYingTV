@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
@@ -29,6 +30,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -36,6 +38,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -68,6 +71,10 @@ import com.daoyingtv.tv.Screen
 import com.daoyingtv.tv.SearchMode
 import com.daoyingtv.tv.TvModel
 import com.daoyingtv.tv.data.Card
+import com.daoyingtv.tv.data.DiscoverFilter
+import com.daoyingtv.tv.data.TMDB_VARIETY_CATEGORY
+import com.daoyingtv.tv.data.domesticFilter
+import com.daoyingtv.tv.data.isDomesticShortcut
 import com.daoyingtv.tv.data.HistoryEntry
 import com.daoyingtv.tv.data.Shelf
 import com.daoyingtv.tv.probe
@@ -86,22 +93,42 @@ internal fun tileKey(section: String, card: Card) = section + "|" + card.key
 internal fun DiscoveryHome(model: TvModel, entry: FocusRequester) {
     val p = web
     val discovery = model.discoverHome
+    val featured = discovery?.featured.orEmpty()
     val nav = NavTarget.current
-    if (discovery == null) {
-        Box(Modifier.fillMaxSize().padding(18.dp), contentAlignment = Alignment.Center) {
-            StatusPanel(model.error ?: "加载 TMDB 数据中") {
-                WebAction("重新加载", model::refresh, Modifier.focusRequester(entry), enabled = !model.busy)
-            }
-        }
-        return
+    val header = HeaderTarget.current
+    val rows = buildList {
+        if (!model.tmdb && model.homeCms.isNotEmpty()) add(Shelf("当前源最新更新", model.homeCms))
+        addAll(model.domesticShelves)
+        if (model.recommendations.isNotEmpty()) add(Shelf("根据你的收藏和观看推荐", model.recommendations))
+        addAll(discovery?.shelves.orEmpty())
     }
-    val watch = model.history.filter { it.positionMs > 0 }
-    val rows = (if (model.recommendations.isEmpty()) emptyList() else listOf(Shelf("根据你的收藏和观看推荐", model.recommendations))) + discovery.shelves
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    val returnToCarousel = if (discovery.featured.isEmpty()) Modifier else Modifier.onPreviewKeyEvent {
+    val browse = remember { FocusRequester() }
+    val classify = remember { FocusRequester() }
+    var shelfMove by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    val prefix = if (featured.isEmpty()) 0 else 1
+    fun focusBrowse() {
+        scope.launch {
+            val requester = if (featured.isEmpty()) entry else browse
+            if (!runCatching { requester.requestFocus() }.getOrDefault(false)) {
+                list.scrollToItem(prefix)
+                awaitFrame()
+                runCatching { requester.requestFocus() }
+            }
+        }
+    }
+    fun focusShelf(index: Int, column: Int = 0) {
+        if (index < 0) { focusBrowse(); return }
+        val shelf = rows.getOrNull(index)?.takeIf { it.cards.isNotEmpty() } ?: return
+        shelfMove = shelf.name to column.coerceIn(shelf.cards.indices)
+        scope.launch {
+            val destination = prefix + 1 + index
+            if (list.layoutInfo.visibleItemsInfo.none { it.index == destination }) list.scrollToItem(destination)
+        }
+    }
+    val returnToCarousel = if (featured.isEmpty()) Modifier else Modifier.onPreviewKeyEvent {
         if (it.type != KeyEventType.KeyDown || it.key != Key.DirectionUp) return@onPreviewKeyEvent false
-        // A lazy item may not be composed yet. Reveal the carousel before requesting its focus.
         scope.launch {
             list.scrollToItem(0)
             awaitFrame()
@@ -109,53 +136,68 @@ internal fun DiscoveryHome(model: TvModel, entry: FocusRequester) {
         }
         true
     }
-    val listTarget = remember(model.focusKey, rows, watch.isEmpty()) {
+    val listTarget = remember(model.focusKey, rows, prefix) {
         val target = model.focusKey.orEmpty()
         when {
-            target.startsWith("continue|") -> if (discovery.featured.isEmpty()) 0 else 1
-            target.startsWith("home-") -> {
-                val row = rows.indexOfFirst { target.startsWith("home-" + it.name + "|") }.takeIf { it >= 0 }
-                if (row == null) 0 else row + (if (discovery.featured.isEmpty()) 0 else 1) + (if (watch.isEmpty()) 0 else 1) + 1
-            }
+            target.startsWith("home-") -> rows.indexOfFirst { target.startsWith("home-" + it.name + "|") }.let { if (it < 0) 0 else prefix + 1 + it }
+            target.startsWith("home:") -> prefix
             else -> 0
         }
     }
     LazyColumn(state = list, contentPadding = PagePadding, verticalArrangement = Gap, modifier = Modifier.fillMaxSize()) {
-        if (discovery.featured.isNotEmpty()) {
-            item("hero") {
-                DiscoveryHero(discovery.featured, model.autoplay, entry, model.focusKey, model::openCatalogHero) {
-                    // Default focus scrolling only reveals the button, not the entire banner.
-                    if (list.firstVisibleItemIndex != 0 || list.firstVisibleItemScrollOffset != 0) {
-                        list.requestScrollToItem(0)
-                    }
-                }
-            }
-        }
-        if (watch.isNotEmpty()) {
-            item("continue") {
-                Box(returnToCarousel) { HistoryShelf("继续观看", "continue", watch, model.focusKey, model) }
+        if (featured.isNotEmpty()) item("hero") {
+            DiscoveryHero(featured, model.autoplay, entry, model.focusKey, model::openCatalogHero, ::focusBrowse) {
+                if (list.firstVisibleItemIndex != 0 || list.firstVisibleItemScrollOffset != 0) list.requestScrollToItem(0)
             }
         }
         item("discover") {
-            Column(
-                if (watch.isEmpty()) returnToCarousel else Modifier,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    PageHeading("发现更多作品", modifier = Modifier.weight(1f))
-                    WebAction("分类找片", { model.navigate(Screen.Discover) },
-                        Modifier.then(if (discovery.featured.isEmpty()) Modifier.focusRequester(entry) else Modifier)
-                            .focusProperties { if (nav != null) left = nav }, look = ButtonLook.Plain, icon = Glyph.Right, iconTrailing = true)
+            Column(returnToCarousel, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                PageHeading("发现更多作品", if (model.tmdb) "TMDB 片库" else model.activeSource?.name?.let { "当前视频源 · $it" } ?: "添加视频源即可独立浏览")
+                Row(Modifier.directionalZone(up = if (featured.isEmpty()) header else null, left = nav, block = setOf(FocusDirection.Right))
+                    .onPreviewKeyEvent {
+                        if (it.type == KeyEventType.KeyDown && it.key == Key.DirectionDown) {
+                            focusShelf(0); true
+                        } else false
+                    }, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    WebAction(if (model.activeSource == null) "添加视频源" else "按视频源浏览", {
+                        model.navigate(if (model.activeSource == null) Screen.Setup else Screen.Cms, "home:browse")
+                    }, Modifier.focusRequester(if (featured.isEmpty()) entry else browse).focusProperties { if (nav != null) left = nav }, icon = Glyph.Grid)
+                    if (model.tmdb) {
+                        WebAction("电影 / 剧集分类", { model.navigate(Screen.Discover, "home:classify") }, Modifier.focusRequester(classify), icon = Glyph.Right, iconTrailing = true)
+                    }
+                    WebAction("刷新", model::refresh, enabled = !model.busy && !model.homeCmsBusy)
                 }
+                if (!model.tmdb && model.homeCmsError) Text("当前视频源最新更新暂不可用", color = p.secondary, fontSize = 13.sp)
+                else if (!model.tmdb && model.homeCmsBusy && model.homeCms.isEmpty()) Text("正在加载当前源最新更新…", color = p.secondary, fontSize = 13.sp)
+                if (model.tmdb && discovery == null) Text(model.error ?: "正在加载 TMDB 推荐…", color = p.secondary, fontSize = 13.sp)
                 Spacer(Modifier.fillMaxWidth().height(1.dp).background(p.border))
             }
         }
-        rows.forEach { shelf ->
-            item("home-section-" + shelf.name) { PosterShelf(shelf, "home-" + shelf.name, model.focusKey) { item, key -> model.open(item, originKey = key) } }
+        rows.forEachIndexed { index, shelf ->
+            item("home-section-" + shelf.name) {
+                PosterShelf(shelf, "home-" + shelf.name, model.focusKey, onFocused = model::rememberFocus,
+                    requestedIndex = shelfMove?.takeIf { it.first == shelf.name }?.second,
+                    onMoveComplete = { if (shelfMove?.first == shelf.name) shelfMove = null },
+                    onVertical = { delta, column -> focusShelf(index + delta, column) }) { item, key ->
+                    model.open(item, originKey = key)
+                }
+            }
         }
-        if (rows.isEmpty()) item { StatusPanel("TMDB 没有返回目录内容，请检查服务配置") }
+        if (rows.isEmpty() && !model.homeCmsBusy && !model.tmdb) item { StatusPanel("没有可展示的作品，可以通过视频源分类或搜索找片") }
     }
-    LaunchedEffect(listTarget, model.focusKey) { if (listTarget > 0) list.scrollToItem(listTarget) }
+    LaunchedEffect(listTarget, model.focusKey) {
+        val target = model.focusKey ?: return@LaunchedEffect
+        if (listTarget > 0 || target.startsWith("home:")) list.scrollToItem(listTarget)
+        val requester = when (target) {
+            "home:browse" -> if (featured.isEmpty()) entry else browse
+            "home:classify" -> classify
+            else -> null
+        }
+        if (requester != null) {
+            awaitFrame()
+            if (runCatching { requester.requestFocus() }.getOrDefault(false)) model.rememberFocus(target)
+        }
+    }
 }
 
 private fun TvModel.openCatalogHero(item: Card) = open(item, originKey = tileKey("hero", item))
@@ -163,9 +205,12 @@ private fun TvModel.openCatalogHero(item: Card) = open(item, originKey = tileKey
 @Composable
 private fun DiscoveryHero(
     cards: List<Card>, autoplay: Boolean, entry: FocusRequester, target: String?,
-    open: (Card) -> Unit, onFocusEntered: () -> Unit
+    open: (Card) -> Unit, onDown: () -> Unit, onFocusEntered: () -> Unit
 ) {
     val nav = NavTarget.current
+    val header = HeaderTarget.current
+    val previous = remember { FocusRequester() }
+    val next = remember { FocusRequester() }
     val restored = cards.indexOfFirst { tileKey("hero", it) == target }.coerceAtLeast(0)
     var index by remember(cards, restored) { mutableIntStateOf(restored) }
     var manual by remember(cards) { mutableStateOf(false) }
@@ -187,7 +232,13 @@ private fun DiscoveryHero(
     }
     LaunchedEffect(target) { if (target?.startsWith("hero|") == true) { awaitFrame(); runCatching { entry.requestFocus() } } }
     LaunchedEffect(focused) { if (focused) onFocusEntered() }
-    Box(Modifier.fillMaxWidth().height(265.dp).clip(RoundedCornerShape(18.dp)).background(Color(0xff101318))) {
+    Box(Modifier.fillMaxWidth().height(265.dp).clip(RoundedCornerShape(18.dp)).background(Color(0xff101318))
+        .directionalZone(up = header, left = nav, block = setOf(FocusDirection.Right))
+        .onPreviewKeyEvent {
+            if (it.type == KeyEventType.KeyDown && it.key == Key.DirectionDown) {
+                onDown(); true
+            } else false
+        }) {
         Crossfade(targetState = card, animationSpec = tween(400), modifier = Modifier.fillMaxSize(), label = "featuredBackdrop") {
             Artwork(it.backdrop ?: it.poster, Modifier.fillMaxSize(), large = true, alignment = Alignment.CenterEnd)
         }
@@ -200,14 +251,26 @@ private fun DiscoveryHero(
             Text(mediaFacts(card), color = Color(0xffdddddd), fontSize = 13.sp)
             if (card.overview.isNotBlank()) Text(card.overview, color = Color(0xffdddddd), fontSize = 14.sp,
                 lineHeight = 19.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            WebAction("查看详情", { open(card) }, trackFocus("detail").focusRequester(entry).focusProperties { if (nav != null) left = nav },
+            WebAction("查看详情", { open(card) }, trackFocus("detail").focusRequester(entry).focusProperties {
+                if (nav != null) left = nav
+                if (header != null) up = header
+                right = if (cards.size > 1) previous else FocusRequester.Cancel
+            },
                 look = ButtonLook.Hero, icon = Glyph.Right, iconTrailing = true)
         }
         if (cards.size > 1) Row(Modifier.align(Alignment.BottomEnd).padding(20.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Text(String.format(Locale.ROOT, "%02d / %02d", safeIndex + 1, cards.size), color = Color(0xffdddddd), fontSize = 12.sp)
-            WebAction("", { manual = true; index = (safeIndex - 1 + cards.size) % cards.size }, trackFocus("previous"), look = ButtonLook.HeroOutline, icon = Glyph.Left)
-            WebAction("", { manual = true; index = (safeIndex + 1) % cards.size }, trackFocus("next"), look = ButtonLook.HeroOutline, icon = Glyph.Right)
+            WebAction("", { manual = true; index = (safeIndex - 1 + cards.size) % cards.size }, trackFocus("previous").focusRequester(previous).focusProperties {
+                left = entry
+                right = next
+                if (header != null) up = header
+            }, look = ButtonLook.HeroOutline, icon = Glyph.Left)
+            WebAction("", { manual = true; index = (safeIndex + 1) % cards.size }, trackFocus("next").focusRequester(next).focusProperties {
+                left = previous
+                right = FocusRequester.Cancel
+                if (header != null) up = header
+            }, look = ButtonLook.HeroOutline, icon = Glyph.Right)
         }
     }
 }
@@ -228,6 +291,9 @@ internal fun CatalogPage(model: TvModel, entry: FocusRequester) {
     val state = when (screen) { Screen.Search -> model.search; Screen.Discover -> model.discovery; else -> model.cms }
     val section = screen.name
     val list = rememberLazyListState()
+    val prefix = if (screen == Screen.Cms) 1 else 2
+    val grid = rememberDirectionalGrid(list, prefix)
+    val scrollScope = rememberCoroutineScope()
     val nav = NavTarget.current
     var chooseSource by remember { mutableStateOf<Pair<Card, String>?>(null) }
     Column(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
@@ -241,19 +307,32 @@ internal fun CatalogPage(model: TvModel, entry: FocusRequester) {
                 item("discover-toolbar") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         PageHeading("分类找片", "按影片类型浏览 TMDB 目录")
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            WebAction("电影", { model.selectDiscovery("movie") }, Modifier.focusRequester(entry),
+                        val genres = remember { FocusRequester() }
+                        val filters = remember { FocusRequester() }
+                        Row(Modifier.directionalZone(up = HeaderTarget.current, down = genres, left = nav, block = setOf(FocusDirection.Right)), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val domestic = domesticFilter()
+                            val isDrama = isDomesticShortcut(model.discoveryType, state.category, model.discoveryFilter, null)
+                            val isVariety = isDomesticShortcut(model.discoveryType, state.category, model.discoveryFilter, TMDB_VARIETY_CATEGORY)
+                            WebAction("电影", { model.selectDiscovery("movie", filter = DiscoverFilter()) }, Modifier.focusRequester(entry),
                                 look = if (model.discoveryType == "movie") ButtonLook.Selected else ButtonLook.Outline)
-                            WebAction("剧集", { model.selectDiscovery("tv") },
-                                look = if (model.discoveryType == "tv") ButtonLook.Selected else ButtonLook.Outline)
+                            WebAction("剧集", { model.selectDiscovery("tv", filter = DiscoverFilter()) },
+                                look = if (model.discoveryType == "tv" && !isDrama && !isVariety) ButtonLook.Selected else ButtonLook.Outline)
+                            WebAction("本年热门国产剧", { model.selectDiscovery("tv", filter = domestic) },
+                                look = if (isDrama) ButtonLook.Selected else ButtonLook.Outline)
+                            WebAction("本年热门综艺", { model.selectDiscovery("tv", TMDB_VARIETY_CATEGORY, domestic) },
+                                look = if (isVariety) ButtonLook.Selected else ButtonLook.Outline)
                         }
-                        CategoryStrip(state) { model.selectDiscovery(model.discoveryType, it) }
-                        TvDiscoveryFilters(model, state.category)
+                        CategoryStrip(state, group = genres, up = entry, down = filters) { model.selectDiscovery(model.discoveryType, it) }
+                        TvDiscoveryFilters(model, state.category, entry = filters, up = genres)
                     }
                 }
             }
             item("catalog-message") {
                 when {
+                    isSearch && model.error == null && state.feedback.isNotBlank() -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(state.feedback, color = web.secondary, fontSize = 13.sp)
+                        if (state.cards.isEmpty()) StatusPanel(if (model.busy) "等待视频源返回…" else "暂无搜索结果")
+                    }
                     model.busy && state.cards.isEmpty() -> StatusPanel("正在加载…")
                     model.error != null -> StatusPanel(model.error.orEmpty()) {
                         when (screen) {
@@ -270,23 +349,35 @@ internal fun CatalogPage(model: TvModel, entry: FocusRequester) {
                     state.cards.isEmpty() -> StatusPanel(if (isSearch && state.query.isBlank()) "输入片名开始搜索" else "没有找到作品")
                 }
             }
-            posters(state.cards, section, model.focusKey, nav) { card, key ->
+            posters(state.cards, section, model.focusKey, nav, onFocused = model::rememberFocus, directionalGrid = grid,
+                firstRowModifier = Modifier.onPreviewKeyEvent {
+                    if (it.type == KeyEventType.KeyDown && it.key == Key.DirectionUp && list.firstVisibleItemIndex > 0) {
+                        scrollScope.launch { list.scrollToItem(0); awaitFrame(); runCatching { entry.requestFocus() } }
+                        true
+                    } else false
+                }) { card, key ->
                 if (isSearch && (state.groups[card.key]?.size ?: 0) > 1) chooseSource = card to key
                 else model.open(card, originKey = key)
             }
             pagination(state, model)
         }
     }
-    RestoreGrid(list, state.cards, section, model.focusKey, if (screen == Screen.Cms) 1 else 2)
+    RestoreGrid(list, state.cards, section, model.focusKey, prefix)
+    LaunchedEffect(model.focusKey, model.busy, state.cards) {
+        val target = model.focusKey ?: return@LaunchedEffect
+        if (!model.busy && target.startsWith("$section|") && state.cards.none { tileKey(section, it) == target }) {
+            model.restoreFocus("entry")
+        }
+    }
     chooseSource?.let { (card, key) ->
-        TvDialog("选择播放源 · " + card.title, { chooseSource = null }) {
+        TvDialog("选择播放源 · " + card.title, { chooseSource = null; model.restoreFocus(key) }) {
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 itemsIndexed(state.groups[card.key].orEmpty(), key = { _, item -> item.key }) { _, item ->
                     val label = listOf(item.sourceName.ifBlank { "视频源" }, item.note).filter(String::isNotBlank).joinToString(" · ")
                     WebAction(label, { chooseSource = null; model.open(item, originKey = key) }, Modifier.fillMaxWidth())
                 }
             }
-            TvDialogActions { WebAction("取消", { chooseSource = null }) }
+            TvDialogActions { WebAction("取消", { chooseSource = null; model.restoreFocus(key) }) }
         }
     }
 }
@@ -302,21 +393,25 @@ private fun CmsToolbar(model: TvModel, entry: FocusRequester) {
                 WebAction(model.activeSource?.name.orEmpty() + "  ▾", { showSources = !showSources }, Modifier.focusRequester(entry), icon = Glyph.Grid)
             }
         }
-        if (showSources) LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        if (showSources) LazyRow(Modifier.directionalZone(left = NavTarget.current, block = setOf(FocusDirection.Right)), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             itemsIndexed(model.enabledSources, key = { _, source -> source.id }) { _, source ->
                 WebAction(source.name, { model.pickSource(source.id); showSources = false },
                     look = if (source.id == model.activeSource?.id) ButtonLook.Selected else ButtonLook.Outline)
             }
         }
-        if (model.activeSource != null) CategoryStrip(model.cms, model::browse)
+        if (model.activeSource != null) CategoryStrip(model.cms, pick = model::browse)
         Spacer(Modifier.fillMaxWidth().height(1.dp).background(p.border))
     }
 }
 
 @Composable
-private fun CategoryStrip(state: CatalogState, pick: (String?) -> Unit) {
+private fun CategoryStrip(
+    state: CatalogState, group: FocusRequester? = null, up: FocusRequester? = null,
+    down: FocusRequester? = null, pick: (String?) -> Unit
+) {
     val nav = NavTarget.current
-    LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+    LazyRow(Modifier.fillMaxWidth().then(if (group != null) Modifier.focusRequester(group) else Modifier)
+        .directionalZone(up = up, down = down, left = nav, block = setOf(FocusDirection.Right)), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
         item("all") {
             WebAction("全部", { pick(null) }, Modifier.focusProperties { if (nav != null) left = nav },
                 look = if (state.category == null) ButtonLook.Selected else ButtonLook.Plain, minHeight = 34.dp)
@@ -330,11 +425,17 @@ private fun CategoryStrip(state: CatalogState, pick: (String?) -> Unit) {
 
 @Composable
 private fun SearchToolbar(model: TvModel, state: CatalogState, entry: FocusRequester) {
-    var value by remember(state.query) { mutableStateOf(state.query) }
+    var value by rememberSaveable(state.query) { mutableStateOf(state.query) }
     val keyboard = LocalSoftwareKeyboardController.current
     var showScope by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
     val historyButton = remember { FocusRequester() }
+    val phoneButton = remember { FocusRequester() }
+    val failedButton = remember { FocusRequester() }
+    var showPhone by remember { mutableStateOf(false) }
+    var showFailures by remember { mutableStateOf(false) }
+    var restorePhone by remember { mutableStateOf(false) }
+    var restoreFailures by remember { mutableStateOf(false) }
     var restoreHistoryFocus by remember { mutableStateOf(false) }
     val closeHistory = { showHistory = false; restoreHistoryFocus = true }
     val submit = { keyboard?.hide(); model.submitSearch(value) }
@@ -343,29 +444,57 @@ private fun SearchToolbar(model: TvModel, state: CatalogState, entry: FocusReque
     val nav = NavTarget.current
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         PageHeading("搜索中心", if (model.tmdb) "搜索多个视频源，或在影片库查找作品资料。" else "直接搜索这台电视上启用的 CMS 视频源。")
-        Row(Modifier.background(p.elevated, RoundedCornerShape(8.dp)).border(1.dp, p.border, RoundedCornerShape(8.dp)).padding(3.dp),
+        Row(Modifier.background(p.elevated, RoundedCornerShape(8.dp)).border(1.dp, p.border, RoundedCornerShape(8.dp)).padding(3.dp)
+            .directionalZone(up = HeaderTarget.current, left = nav, block = setOf(FocusDirection.Right)),
             horizontalArrangement = Arrangement.spacedBy(3.dp)) {
             WebAction("找播放源", { model.changeSearchMode(SearchMode.Cms) },
                 look = if (model.searchMode == SearchMode.Cms) ButtonLook.Selected else ButtonLook.Plain, minHeight = 34.dp)
             if (model.tmdb) WebAction("查片库（TMDB）", { model.changeSearchMode(SearchMode.Tmdb) },
                 look = if (model.searchMode == SearchMode.Tmdb) ButtonLook.Selected else ButtonLook.Plain, minHeight = 34.dp)
+            WebAction("手机扫码搜索", { keyboard?.hide(); showPhone = true }, Modifier.focusRequester(phoneButton), minHeight = 34.dp)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.directionalZone(left = nav, block = setOf(FocusDirection.Right)), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             WebField("搜索电影、剧集", value, { value = it }, Modifier.weight(1f).focusRequester(entry).focusProperties {
                 if (nav != null) left = nav
             }, icon = Glyph.Search, onSubmit = submit)
             if (model.searchMode == SearchMode.Cms) {
                 val name = model.enabledSources.firstOrNull { it.id == model.searchSourceId }?.name ?: "全部启用源"
-                WebAction(name + "  ▾", { showScope = !showScope })
+                WebAction(name + "  ▾", { showScope = !showScope }, Modifier.widthIn(max = 190.dp))
             }
-            WebAction("搜索", submit, Modifier.focusRequester(field).focusProperties { left = entry }, ButtonLook.Primary, enabled = !model.busy)
+            WebAction(if (model.busy) "取消搜索" else "搜索", if (model.busy) model::cancelSearch else submit,
+                Modifier.focusRequester(field).focusProperties { left = entry }, ButtonLook.Primary)
             WebAction("搜索记录", { keyboard?.hide(); showHistory = true }, Modifier.focusRequester(historyButton), icon = Glyph.History)
         }
-        if (showScope && model.searchMode == SearchMode.Cms) LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        if (model.searchMode == SearchMode.Cms && model.failedSearchSources.isNotEmpty() && !model.busy) {
+            WebAction("重试失败源（${model.failedSearchSources.size}）", { showFailures = true }, Modifier.focusRequester(failedButton))
+        }
+        if (showScope && model.searchMode == SearchMode.Cms) LazyRow(Modifier.directionalZone(left = nav, block = setOf(FocusDirection.Right)), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             item { WebAction("全部启用源", { model.scopeSearch(null); showScope = false }) }
             itemsIndexed(model.enabledSources, key = { _, source -> source.id }) { _, source ->
                 WebAction(source.name, { model.scopeSearch(source.id); showScope = false })
             }
+        }
+    }
+    if (showPhone) PhoneSearchDialog(
+        close = { showPhone = false; restorePhone = true },
+        onSubmit = { query -> value = query; showPhone = false; restorePhone = true; model.submitSearch(query) }
+    )
+    if (showFailures) TvDialog("重试未成功的视频源", { showFailures = false; restoreFailures = true }) {
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            item { WebAction("重试全部失败源", { showFailures = false; restoreFailures = true; model.retryFailedSources() }, Modifier.fillMaxWidth()) }
+            itemsIndexed(model.failedSearchSources, key = { _, source -> source.id }) { _, source ->
+                WebAction(source.name, { showFailures = false; restoreFailures = true; model.retryFailedSources(source.id) }, Modifier.fillMaxWidth())
+            }
+        }
+        TvDialogActions { WebAction("取消", { showFailures = false; restoreFailures = true }) }
+    }
+    LaunchedEffect(restorePhone, restoreFailures) {
+        if (restorePhone || restoreFailures) {
+            awaitFrame()
+            val requester = if (restorePhone) phoneButton else if (model.busy) entry else failedButton
+            runCatching { requester.requestFocus() }
+            restorePhone = false
+            restoreFailures = false
         }
     }
     if (showHistory) {
@@ -449,42 +578,48 @@ internal fun WebField(
     }
 }
 
-@Composable
-internal fun HistoryShelf(name: String, scope: String, values: List<HistoryEntry>, target: String?, model: TvModel) {
-    val rows = values.associateBy { it.card.key }
-    PosterShelf(Shelf(name, values.map { it.card }), scope, target, progress = { rows[it.key]?.fraction() }) { card, key ->
-        model.open(card, rows[card.key], key)
-    }
-}
-
 internal fun HistoryEntry.fraction(): Float? =
     if (positionMs <= 0 || durationMs <= 0) null else (positionMs.toDouble() / durationMs).toFloat().coerceIn(0f, 1f)
 
 @Composable
 internal fun PosterShelf(
-    shelf: Shelf, scope: String, target: String?, progress: (Card) -> Float? = { null }, open: (Card, String) -> Unit
+    shelf: Shelf, scope: String, target: String?, onFocused: (String) -> Unit = {},
+    requestedIndex: Int? = null, onMoveComplete: () -> Unit = {}, onVertical: ((Int, Int) -> Unit)? = null,
+    open: (Card, String) -> Unit
 ) {
     val list = rememberLazyListState()
     val targetFocus = remember { FocusRequester() }
     val nav = NavTarget.current
-    val targetIndex = shelf.cards.indexOfFirst { tileKey(scope, it) == target }
+    val targetIndex = requestedIndex ?: shelf.cards.indexOfFirst { tileKey(scope, it) == target }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(shelf.name, color = web.text, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
-        LazyRow(state = list, horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 2.dp)) {
+        LazyRow(state = list,
+            modifier = Modifier.directionalZone(left = nav, block = setOf(FocusDirection.Right)),
+            horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 2.dp)) {
             itemsIndexed(shelf.cards, key = { _, card -> card.key }) { index, card ->
                 val key = tileKey(scope, card)
                 val modifier = Modifier.width(125.dp)
+                    .onFocusChanged { if (it.isFocused) onFocused(key) }
+                    .onPreviewKeyEvent {
+                        if (onVertical != null && it.type == KeyEventType.KeyDown && (it.key == Key.DirectionUp || it.key == Key.DirectionDown)) {
+                            onVertical(if (it.key == Key.DirectionUp) -1 else 1, index); true
+                        } else false
+                    }
                     .then(if (targetIndex == index) Modifier.focusRequester(targetFocus) else Modifier)
                     .focusProperties { if (index == 0 && nav != null) left = nav }
-                PosterTile(card, modifier, progress(card)) { open(card, key) }
+                PosterTile(card, modifier) { open(card, key) }
             }
         }
     }
-    LaunchedEffect(targetIndex) {
-        if (targetIndex >= 0) {
-            list.scrollToItem(targetIndex)
+    LaunchedEffect(targetIndex, requestedIndex) {
+        if (targetIndex in shelf.cards.indices) {
             awaitFrame()
-            runCatching { targetFocus.requestFocus() }
+            if (!runCatching { targetFocus.requestFocus() }.getOrDefault(false)) {
+                list.scrollToItem(targetIndex)
+                awaitFrame()
+                runCatching { targetFocus.requestFocus() }
+            }
+            if (requestedIndex != null) onMoveComplete()
         }
     }
 }
@@ -492,21 +627,45 @@ internal fun PosterShelf(
 internal fun LazyListScope.posters(
     cards: List<Card>, scope: String, target: String?, nav: FocusRequester?,
     progress: (Card) -> Float? = { null }, selection: Set<String>? = null,
-    firstRowModifier: Modifier = Modifier, open: (Card, String) -> Unit
+    firstRowModifier: Modifier = Modifier, onFocused: (String) -> Unit = {},
+    directionalGrid: DirectionalGrid? = null, open: (Card, String) -> Unit
 ) {
     itemsIndexed(cards.chunked(Columns), key = { _, row -> scope + row.first().key }) { row, items ->
         Row(
-            (if (row == 0) firstRowModifier else Modifier).fillMaxWidth(),
+            (if (row == 0) firstRowModifier else Modifier).fillMaxWidth()
+                .directionalZone(left = nav, block = setOf(FocusDirection.Right)),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             items.forEachIndexed { col, card ->
                 val key = tileKey(scope, card)
                 val restore = key == target
                 val targetFocus = remember(key) { FocusRequester() }
+                if (directionalGrid != null) DisposableEffect(key, targetFocus, directionalGrid) {
+                    directionalGrid.attach(key, row, targetFocus)
+                    onDispose { directionalGrid.detach(key, targetFocus) }
+                }
                 val modifier = Modifier.weight(1f)
-                    .then(if (restore) Modifier.focusRequester(targetFocus).onFocusChanged {
-                        if (it.isFocused) probe("catalog focus restored")
-                    } else Modifier)
+                    .focusRequester(targetFocus)
+                    .onFocusChanged {
+                        directionalGrid?.onFocus(key, it.isFocused)
+                        if (it.isFocused) {
+                            onFocused(key)
+                            if (restore) probe("catalog focus restored")
+                        }
+                    }
+                    .onPreviewKeyEvent {
+                        val delta = when (it.key) {
+                            Key.DirectionUp -> -1
+                            Key.DirectionDown -> 1
+                            else -> 0
+                        }
+                        val neighbor = if (it.type == KeyEventType.KeyDown && delta != 0 && directionalGrid != null)
+                            verticalGridNeighbor(cards.size, Columns, row * Columns + col, delta) else null
+                        if (neighbor != null) {
+                            directionalGrid?.move(key, tileKey(scope, cards[neighbor]), neighbor / Columns)
+                            true
+                        } else false
+                    }
                     // Let Up search the visible layout; a toolbar or category can be disposed by a Lazy layout.
                     .focusProperties { if (col == 0 && nav != null) left = nav }
                 PosterTile(card, modifier, progress(card), selection?.contains(card.key)) { open(card, key) }
@@ -557,11 +716,11 @@ internal fun PosterTile(card: Card, modifier: Modifier = Modifier, progress: Flo
 private fun LazyListScope.pagination(state: CatalogState, model: TvModel) {
     if (state.page <= 1 && !state.hasNext) return
     item("pagination") {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+        Row(Modifier.fillMaxWidth().directionalZone(block = setOf(FocusDirection.Left, FocusDirection.Right)), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
             verticalAlignment = Alignment.CenterVertically) {
-            WebAction("上一页", { model.page(-1) }, enabled = state.page > 1 && !model.busy)
+            WebAction("上一页", { model.page(-1) }, enabled = state.page > 1)
             Text("第 " + state.page + " 页", color = web.secondary, fontSize = 13.sp)
-            WebAction("下一页", { model.page(1) }, enabled = state.hasNext && !model.busy)
+            WebAction("下一页", { model.page(1) }, enabled = state.hasNext)
         }
     }
 }

@@ -14,14 +14,17 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
@@ -45,11 +48,13 @@ internal fun LibraryPage(model: TvModel, entry: FocusRequester) {
     val history = model.screen == Screen.History
     val section = model.screen.name
     val list = rememberLazyListState()
+    val grid = rememberDirectionalGrid(list, 2)
     val nav = NavTarget.current
+    val header = HeaderTarget.current
     var manage by remember(section) { mutableStateOf(false) }
     var selection by remember(section) { mutableStateOf(emptySet<String>()) }
-    var filter by remember(section) { mutableStateOf<WatchStatus?>(null) }
-    var updated by remember(section) { mutableStateOf(false) }
+    var filter by rememberSaveable(section) { mutableStateOf<WatchStatus?>(null) }
+    var updated by rememberSaveable(section) { mutableStateOf(false) }
     var confirm by remember(section) { mutableStateOf<Pair<String, () -> Unit>?>(null) }
     var changeStatus by remember(section) { mutableStateOf(false) }
     val records = remember(model.history) { model.history.associateBy { it.card.key } }
@@ -69,12 +74,12 @@ internal fun LibraryPage(model: TvModel, entry: FocusRequester) {
             runCatching { entry.requestFocus() }
         }
     }
-    val firstRowModifier = if (history) Modifier.onPreviewKeyEvent {
+    val firstRowModifier = Modifier.onPreviewKeyEvent {
         if (it.key != Key.DirectionUp || it.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
         // Use the neutral action rather than moving from a poster directly to Clear History.
         focusTools()
         true
-    } else Modifier
+    }
 
     BackHandler(manage && confirm == null && !changeStatus) {
         manage = false
@@ -87,14 +92,14 @@ internal fun LibraryPage(model: TvModel, entry: FocusRequester) {
         }
         item("tools") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (!history) Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                if (!history) Row(Modifier.directionalZone(up = header, left = nav, block = setOf(FocusDirection.Right)), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                     (listOf<WatchStatus?>(null) + WatchStatus.entries).forEach { status ->
                         WebAction(status?.title ?: "全部", { filter = status; selection = emptySet() },
                             look = if (status == filter) ButtonLook.Selected else ButtonLook.Outline)
                     }
                     WebAction(if (updated) "最近更新 ▾" else "最近收藏 ▾", { updated = !updated })
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.directionalZone(up = header.takeIf { history }, left = nav, block = setOf(FocusDirection.Right)), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (cards.isNotEmpty()) {
                         WebAction(if (manage) "完成" else "管理", {
                             manage = !manage
@@ -125,7 +130,7 @@ internal fun LibraryPage(model: TvModel, entry: FocusRequester) {
         } else posters(cards, section, model.focusKey.takeUnless { manage }, nav,
             progress = { if (history) records[it.key]?.fraction() else null },
             selection = if (manage && !history) selected else null,
-            firstRowModifier = firstRowModifier) { card, key ->
+            firstRowModifier = firstRowModifier, onFocused = { if (!manage) model.rememberFocus(it) }, directionalGrid = grid) { card, key ->
                 when {
                     manage && history -> confirm = ("删除「" + card.title + "」的观看记录？") to { model.removeWatchRecord(card) }
                     manage -> selection = if (card.key in selected) selected - card.key else selected + card.key
@@ -147,9 +152,9 @@ internal fun LibraryPage(model: TvModel, entry: FocusRequester) {
     }
     if (changeStatus) {
         TvDialog("批量修改观看状态", { changeStatus = false }) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.directionalZone(block = setOf(FocusDirection.Left, FocusDirection.Right)), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 WatchStatus.entries.forEach { status ->
-                    WebAction(status.title, { model.changeWatchStatus(selected, status); selection = emptySet(); changeStatus = false })
+                    WebAction(status.title, { model.changeWatchStatus(selected, status); selection = emptySet(); changeStatus = false; focusTools() })
                 }
             }
         }
@@ -172,7 +177,7 @@ internal fun ConfirmTvAction(question: String, description: String, label: Strin
 @Composable
 internal fun TvDialogActions(content: @Composable () -> Unit) {
     Row(
-        Modifier.fillMaxWidth(),
+        Modifier.fillMaxWidth().directionalZone(block = setOf(FocusDirection.Left, FocusDirection.Right)),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
     ) { content() }
 }
@@ -182,10 +187,10 @@ internal fun TvDialog(title: String, close: () -> Unit, content: @Composable () 
     val p = web
     val shape = RoundedCornerShape(13.dp)
     Dialog(onDismissRequest = close) {
-        Column(Modifier.widthIn(min = 360.dp, max = 545.dp).background(p.panel, shape)
+        Column(Modifier.widthIn(min = 360.dp, max = 545.dp).directionalZone(block = setOf(FocusDirection.Up, FocusDirection.Down, FocusDirection.Left, FocusDirection.Right)).background(p.panel, shape)
             .border(1.dp, p.border, shape).padding(19.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             PageHeading(title)
-            content()
+            CompositionLocalProvider(NavTarget provides null, HeaderTarget provides null) { content() }
         }
     }
 }

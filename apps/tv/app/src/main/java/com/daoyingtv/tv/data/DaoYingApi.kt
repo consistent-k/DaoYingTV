@@ -5,12 +5,15 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.Dispatcher
+import okhttp3.Protocol
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -21,6 +24,8 @@ import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -76,7 +81,7 @@ data class TmdbDetail(
     val seasons: List<Season>, val cast: List<Credit>, val related: List<Card>
 )
 data class Page(val items: List<Card>, val totalPages: Int?)
-data class Episode(val name: String, val address: String)
+data class Episode(val name: String, val address: String, val hasExplicitName: Boolean = true)
 data class Line(val name: String, val episodes: List<Episode>)
 data class Detail(val title: String, val synopsis: String, val lines: List<Line>, val poster: String?, val year: String, val genre: String, val actors: String, val director: String)
 
@@ -89,6 +94,9 @@ private data class TvServiceRequest(val onAuthRequired: (() -> Unit)?)
 
 internal fun isTvRequestAllowed(url: HttpUrl): Boolean =
     url.username.isEmpty() && url.password.isEmpty()
+
+internal fun shouldRetryArtwork(error: IOException): Boolean =
+    generateSequence(error as Throwable) { it.cause }.none { it is DaoYingException || it is SSLException || it is UnknownHostException }
 
 internal object TvNetwork {
     fun parseAddress(value: String): HttpUrl? =
@@ -122,7 +130,12 @@ internal object TvNetwork {
 
     private class MediaClients(val playback: OkHttpClient) {
         val cms = playback.newBuilder().callTimeout(20, TimeUnit.SECONDS).build()
-        val artwork = playback.newBuilder().callTimeout(15, TimeUnit.SECONDS).build()
+        // Image bursts should not compete with CMS or video playback for request slots.
+        val artwork = playback.newBuilder().dispatcher(Dispatcher().apply {
+            maxRequests = 8
+            maxRequestsPerHost = 4
+        }).callTimeout(15, TimeUnit.SECONDS).build()
+        val artworkFallback = artwork.newBuilder().protocols(listOf(Protocol.HTTP_1_1)).build()
     }
 
     fun cmsClient(resources: Resources): OkHttpClient = mediaClients(resources).cms
@@ -150,7 +163,8 @@ internal object TvNetwork {
     suspend fun loadPoster(resources: Resources, address: String, maxDimension: Int = 512): Bitmap? {
         val url = parseAddress(address) ?: return null
         val request = Request.Builder().url(url).build()
-        return runRequest(mediaClients(resources).artwork, request) { response ->
+        val clients = mediaClients(resources)
+        suspend fun fetch(client: OkHttpClient): Bitmap? = runRequest(client, request) { response ->
             val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             val bytes = boundedBytes(response, 2_000_000)
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
@@ -161,6 +175,14 @@ internal object TvNetwork {
                 options.inSampleSize = options.inSampleSize.coerceAtLeast(1) * 2
             }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        }
+        return try { fetch(clients.artwork) }
+        catch (e: IOException) {
+            // One bounded retry for transport failures, with HTTP/1.1 if HTTP/2 was reset.
+            // Never retry certificate failures or relax hostname/trust validation.
+            if (!shouldRetryArtwork(e)) throw e
+            delay(250)
+            fetch(clients.artworkFallback)
         }
     }
 }
@@ -243,16 +265,43 @@ class DaoYingApi(private val profile: Profile) {
             if (it.text("id").isBlank() || it.text("name").isBlank()) null else Category(it.text("id"), it.text("name"))
         }
 
+    // Optional shelves use the already deployed discovery API instead of requiring a new server.
+    suspend fun domesticShelves(): List<Shelf> {
+        val today = domesticToday()
+        val filter = domesticFilter(today)
+        return loadDomesticShelves(today) { genre ->
+            rankedTmdbPage(genre?.toString(), 1, filter).entries
+        }
+    }
+
     suspend fun tmdbPage(mediaType: String, genre: String?, query: String, page: Int, filter: DiscoverFilter = DiscoverFilter()): Page {
+        val data = tmdbPageData(mediaType, genre, query, page, filter) ?: return Page(emptyList(), null)
+        return Page(data.optJSONArray("results").objects().mapNotNull { it.tmdbCard() }, data.optInt("totalPages").takeIf { it > 0 })
+    }
+
+    internal suspend fun tmdbVarietyPage(catalog: VarietyCatalog, page: Int): Page =
+        catalog.page(page) { genre, target -> rankedTmdbPage(genre.toString(), target, catalog.filter) }
+
+    private suspend fun rankedTmdbPage(genre: String?, page: Int, filter: DiscoverFilter): RankedTmdbPage {
+        val data = tmdbPageData("tv", genre, "", page, filter)
+        val entries = data?.optJSONArray("results").objects().mapNotNull { item ->
+            val card = item.tmdbCard() ?: return@mapNotNull null
+            val genres = item.optJSONArray("genreIds")
+            DomesticTmdbEntry(card, if (genres == null) emptySet() else
+                (0 until genres.length()).map { genres.optInt(it) }.filter { it > 0 }.toSet(),
+                item.optDouble("popularity", 0.0), item.text("releaseDate"))
+        }
+        return RankedTmdbPage(entries, data?.optInt("totalPages")?.takeIf { it > 0 })
+    }
+
+    private suspend fun tmdbPageData(mediaType: String, genre: String?, query: String, page: Int, filter: DiscoverFilter): JSONObject? {
         val params = if (query.isNotBlank()) listOf("query" to query) else
             listOf("mediaType" to mediaType, "sort" to filter.sort) + listOfNotNull(
                 genre?.let { "genre" to it }, filter.year?.let { "year" to it },
                 filter.country?.let { "country" to it }, filter.rating?.let { "rating" to it }
             )
         val path = if (query.isNotBlank()) "tmdb/search" else "tmdb/discover"
-        val data = success(get(path, params = params + ("page" to page.toString()))).optJSONObject("data")
-            ?: return Page(emptyList(), null)
-        return Page(data.optJSONArray("results").objects().mapNotNull { it.tmdbCard() }, data.optInt("totalPages").takeIf { it > 0 })
+        return success(get(path, params = params + ("page" to page.toString()))).optJSONObject("data")
     }
 
     suspend fun tmdbDetail(card: Card): TmdbDetail {

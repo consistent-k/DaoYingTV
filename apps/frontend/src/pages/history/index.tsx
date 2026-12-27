@@ -25,7 +25,7 @@ export default function HistoryPage() {
                 </Popconfirm>
             </div>
             {!enabled && items.length > 0 && <p role="status">记录已关闭，已有记录仍可查看，新进度不会保存。</p>}
-            <ContinueWatching full />
+            <ContinueWatching />
         </UtilityPage>
     );
 }

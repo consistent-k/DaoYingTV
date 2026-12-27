@@ -6,7 +6,6 @@ import { useNavigate, useSearchParams } from 'react-router';
 
 import { useStyles } from './styles';
 
-import ContinueWatching from '@/components/ContinueWatching';
 import Loading from '@/components/Loading';
 import MediaList from '@/components/MediaList';
 import { homeVodApi } from '@/services';
@@ -84,7 +83,6 @@ const CmsHomePage: React.FC = () => {
 
     return (
         <div className={styles.home}>
-            <ContinueWatching />
             {loading ? (
                 <Loading placement="page" description="加载视频源中" />
             ) : homeVodTypes?.length > 0 ? (

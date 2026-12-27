@@ -26,6 +26,8 @@ import org.json.JSONException
 import org.json.JSONObject
 
 internal const val PHONE_SETTINGS_MINUTES = 10L
+internal const val MAX_PHONE_SEARCH_LENGTH = 120
+private const val SEARCH_REQUEST_LIMIT = 4_096
 private const val REQUEST_LIMIT = MAX_SOURCE_BYTES * 2
 private const val HEADER_LIMIT = 8_192
 private const val PHONE_SETTINGS_PORT = 51_237
@@ -71,13 +73,34 @@ internal class PhoneSettingsPairing(private val random: SecureRandom = SecureRan
         MessageDigest.isEqual(a.toByteArray(Charsets.US_ASCII), b.toByteArray(Charsets.UTF_8))
 }
 
+internal enum class PhoneSessionEndpoint { Pair, Session, Settings, Action, Search }
+
+internal fun phoneSessionEndpoint(method: String, path: String, searchOnly: Boolean): PhoneSessionEndpoint? = when {
+    method == "POST" && path == "/api/pair" -> PhoneSessionEndpoint.Pair
+    method == "GET" && path == "/api/session" -> PhoneSessionEndpoint.Session
+    !searchOnly && method == "GET" && path == "/api/settings" -> PhoneSessionEndpoint.Settings
+    !searchOnly && method == "POST" && path == "/api/action" -> PhoneSessionEndpoint.Action
+    searchOnly && method == "POST" && path == "/api/search" -> PhoneSessionEndpoint.Search
+    else -> null
+}
+
+internal fun phoneSearchQuery(value: String?): String? = value
+    ?.takeIf { it.length <= MAX_PHONE_SEARCH_LENGTH && it.none(Char::isISOControl) }
+    ?.trim()
+    ?.takeIf(String::isNotEmpty)
+
 internal class PhoneSettingsServer(
     private val ip: Inet4Address,
     private val prefix: Int,
     private val assets: Map<String, Pair<String, ByteArray>>,
     preferredPort: Int = PHONE_SETTINGS_PORT,
-    private val apply: (JSONObject?, () -> Boolean) -> JSONObject
+    private val search: ((String, () -> Boolean) -> Unit)? = null,
+    private val apply: ((JSONObject?, () -> Boolean) -> JSONObject)? = null
 ) : Closeable {
+    init { require((search == null) != (apply == null)) }
+
+    private val searchOnly = search != null
+    private val submitted = AtomicBoolean(false)
     private val open = AtomicBoolean(true)
     private val expiresAt = System.nanoTime() + TimeUnit.MINUTES.toNanos(PHONE_SETTINGS_MINUTES)
     private val pairing = PhoneSettingsPairing()
@@ -160,23 +183,34 @@ internal class PhoneSettingsServer(
                     return
                 }
             }
-            val result = when {
-                request.method == "POST" && request.path == "/api/pair" -> {
+            val endpoint = phoneSessionEndpoint(request.method, request.path, searchOnly) ?: throw Failure(404)
+            if (endpoint != PhoneSessionEndpoint.Pair &&
+                !pairing.authorized(request.headers["authorization"])) throw Failure(401, "请重新配对")
+            val result = when (endpoint) {
+                PhoneSessionEndpoint.Pair -> {
                     val proof = request.json().optString("proof")
                     if (proof.length > 64) throw Failure(400)
                     val token = pairing.pair(proof) ?: throw Failure(401, "配对码错误、已用过或尝试次数过多")
                     JSONObject().put("token", token)
                 }
-                request.method == "GET" && request.path == "/api/session" -> {
-                    if (!pairing.authorized(request.headers["authorization"])) throw Failure(401, "请重新配对")
-                    JSONObject().put("connected", true)
+                PhoneSessionEndpoint.Session -> JSONObject().put("connected", true)
+                PhoneSessionEndpoint.Settings, PhoneSessionEndpoint.Action ->
+                    requireNotNull(apply)(if (request.method == "POST") request.json() else null) { isOpen }
+                PhoneSessionEndpoint.Search -> {
+                    val query = phoneSearchQuery(request.json().opt("query") as? String)
+                        ?: throw Failure(400, "请输入 1～${MAX_PHONE_SEARCH_LENGTH} 个字符的搜索词")
+                    // Each search pairing submits once. Flush the acknowledgement before the TV
+                    // closes the dialog and releases its socket.
+                    if (!submitted.compareAndSet(false, true)) throw Failure(409, "搜索词已提交，请查看电视")
+                    try {
+                        sendJson(socket, 200, JSONObject().put("submitted", true))
+                    } catch (e: IOException) {
+                        submitted.set(false)
+                        throw e
+                    }
+                    if (isOpen) requireNotNull(search)(query) { isOpen }
+                    return
                 }
-                request.method == "GET" && request.path == "/api/settings" ||
-                    request.method == "POST" && request.path == "/api/action" -> {
-                    if (!pairing.authorized(request.headers["authorization"])) throw Failure(401, "请重新配对")
-                    apply(if (request.method == "POST") request.json() else null) { isOpen }
-                }
-                else -> throw Failure(404)
             }
             sendJson(socket, 200, result)
         } catch (e: Failure) {
@@ -222,7 +256,7 @@ internal class PhoneSettingsServer(
         }
         if ("transfer-encoding" in headers) throw Failure(400)
         val length = headers["content-length"]?.let { it.toIntOrNull() ?: throw Failure(400) } ?: 0
-        if (length !in 0..REQUEST_LIMIT) throw Failure(413)
+        if (length.toLong() !in 0L..(if (searchOnly) SEARCH_REQUEST_LIMIT.toLong() else REQUEST_LIMIT)) throw Failure(413)
         if (start[0] == "GET" && length != 0) throw Failure(400)
         if (start[0] == "POST" && headers["content-type"]?.substringBefore(';')?.trim() != "application/json")
             throw Failure(415)

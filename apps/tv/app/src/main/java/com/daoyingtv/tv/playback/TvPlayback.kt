@@ -1,5 +1,6 @@
 package com.daoyingtv.tv.playback
 
+import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.foundation.Canvas
@@ -11,9 +12,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -59,11 +64,14 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.Text
+import com.daoyingtv.tv.PlaybackLineOption
 import com.daoyingtv.tv.PlaybackSession
+import com.daoyingtv.tv.Selection
 import com.daoyingtv.tv.TvModel
 import com.daoyingtv.tv.data.TvPlaybackRates
 import com.daoyingtv.tv.data.TvNetwork
@@ -71,6 +79,7 @@ import com.daoyingtv.tv.probe
 import com.daoyingtv.tv.ui.ButtonLook
 import com.daoyingtv.tv.ui.Glyph
 import com.daoyingtv.tv.ui.TvDialog
+import com.daoyingtv.tv.ui.TvDialogActions
 import com.daoyingtv.tv.ui.WebAction
 import com.daoyingtv.tv.ui.web
 import kotlinx.coroutines.android.awaitFrame
@@ -110,7 +119,7 @@ internal fun TvPlayback(
         }.build()
     }
     val player = remember(session) {
-        ExoPlayer.Builder(context)
+        ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true))
             .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(OkHttpDataSource.Factory(TvNetwork.playbackClient(context.resources))))
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
             .setHandleAudioBecomingNoisy(true)
@@ -123,20 +132,65 @@ internal fun TvPlayback(
     var position by remember(player) { mutableLongStateOf(session.positionMs) }
     var bufferedPosition by remember(player) { mutableLongStateOf(0L) }
     var duration by remember(player) { mutableLongStateOf(0L) }
-    var error by remember(player) { mutableStateOf<String?>(null) }
+    var error by remember(player) { mutableStateOf<PlaybackFailure?>(null) }
+    // Do not replace a good history record merely because a different line failed to start.
+    var playbackStarted by remember(player) { mutableStateOf(false) }
+    val lineOptions = remember(model.details, model.selection) { model.playbackLineOptions() }
+    val hasAlternatives = lineOptions.any { !it.selected }
+    val canSwitchLine = error?.preferLine == true && hasAlternatives
     var overlay by remember(player) { mutableStateOf(true) }
     var showRate by remember(player) { mutableStateOf(false) }
+    var showLines by remember(player) { mutableStateOf(false) }
     var controlActivity by remember(player) { mutableLongStateOf(0L) }
     var wakeKey by remember(player) { mutableStateOf<Key?>(null) }
-    val timelineFocus = remember { FocusRequester() }
+    val focusRequesters = remember { PlaybackControl.entries.associateWith { FocusRequester() } }
     var timelineFocused by remember(player) { mutableStateOf(false) }
     val timelineEnabled = canSeek && duration > 0L && error == null
-    val timelineEntry = if (timelineEnabled) Modifier.focusProperties { up = timelineFocus } else Modifier
-    val playFocus = remember { FocusRequester() }
+    val previousEnabled = model.canStepEpisode(-1) && !model.busy
+    val nextEnabled = model.canStepEpisode(1) && !model.busy
+    val seekButtonsEnabled = canSeek && error == null
+    val focusRows = PlaybackFocusRows(
+        upper = buildList {
+            if (previousEnabled) add(PlaybackControl.Previous)
+            if (nextEnabled) add(PlaybackControl.Next)
+            add(PlaybackControl.Rate)
+            if (hasAlternatives && !model.busy) add(PlaybackControl.Lines)
+            if (canSwitchLine && !model.busy) add(PlaybackControl.Retry)
+        },
+        lower = buildList {
+            if (seekButtonsEnabled) add(PlaybackControl.Rewind)
+            if (!model.busy) add(PlaybackControl.Play)
+            if (seekButtonsEnabled) add(PlaybackControl.Forward)
+            add(PlaybackControl.Return)
+        },
+        timelineEnabled = timelineEnabled
+    )
     val hiddenFocus = remember { FocusRequester() }
-    val rateFocus = remember { FocusRequester() }
-    val selectedRateFocus = remember { FocusRequester() }
-    var restoringRateFocus by remember(player) { mutableStateOf(false) }
+    var lastFocused by remember(player) { mutableStateOf(PlaybackControl.Play) }
+    var lastUpper by remember(player) { mutableStateOf(PlaybackControl.Rate) }
+    var lastLower by remember(player) { mutableStateOf(PlaybackControl.Play) }
+    var linesOrigin by remember(player) { mutableStateOf(PlaybackControl.Lines) }
+    var restoringFocus by remember(player) { mutableStateOf<PlaybackControl?>(null) }
+
+    fun controlFocus(control: PlaybackControl): Modifier {
+        fun destination(target: PlaybackControl?): FocusRequester =
+            target?.let(focusRequesters::getValue) ?: FocusRequester.Cancel
+        return Modifier.focusRequester(focusRequesters.getValue(control))
+            .onFocusChanged {
+                if (it.isFocused) {
+                    lastFocused = control
+                    if (control in focusRows.upper) lastUpper = control
+                    if (control in focusRows.lower) lastLower = control
+                }
+            }
+            .focusProperties {
+                val links = focusRows.links(control, lastUpper, lastLower)
+                left = destination(links.left)
+                right = destination(links.right)
+                up = destination(links.up)
+                down = destination(links.down)
+            }
+    }
 
     fun showControls() {
         controlActivity += 1
@@ -144,19 +198,35 @@ internal fun TvPlayback(
     }
 
     fun closeRates() {
-        restoringRateFocus = true
+        restoringFocus = PlaybackControl.Rate
         showRate = false
     }
 
-    fun save() = recordProgress(
-        session,
-        player.currentPosition,
-        player.duration.takeUnless { it == C.TIME_UNSET } ?: 0L,
-        player.playbackState == Player.STATE_ENDED
-    )
+    fun openLines(origin: PlaybackControl) {
+        if (!hasAlternatives || model.busy) return
+        showControls()
+        linesOrigin = origin
+        showLines = true
+    }
+
+    fun closeLines() {
+        restoringFocus = linesOrigin
+        showLines = false
+        showControls()
+    }
+
+    fun save() {
+        if (!playbackStarted) return
+        recordProgress(
+            session,
+            player.currentPosition,
+            player.duration.takeUnless { it == C.TIME_UNSET } ?: 0L,
+            player.playbackState == Player.STATE_ENDED
+        )
+    }
 
     fun seekTo(target: Long) {
-        if (!player.isCurrentMediaItemSeekable) return
+        if (error != null || !player.isCurrentMediaItemSeekable) return
         val end = player.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
         val next = target.coerceIn(0, end)
         if (next != player.currentPosition) player.seekTo(next)
@@ -166,12 +236,21 @@ internal fun TvPlayback(
 
     fun seek(delta: Long) = seekTo(player.currentPosition + delta)
 
-    fun toggle() {
+    fun retry() {
         showControls()
-        if (error != null) {
-            error = null
-            player.prepare()
-            player.play()
+        if (error?.resetLivePosition == true) player.seekToDefaultPosition()
+        error = null
+        player.prepare()
+        player.play()
+    }
+
+    fun toggle() {
+        if (model.busy) return
+        showControls()
+        if (error != null && canSwitchLine) {
+            openLines(PlaybackControl.Play)
+        } else if (error != null) {
+            retry()
         } else if (player.isPlaying) {
             player.pause()
         } else {
@@ -184,6 +263,10 @@ internal fun TvPlayback(
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 playing = isPlaying
+                val tracks = player.currentTracks
+                if (isPlaying && !tracks.isTypeSelected(C.TRACK_TYPE_VIDEO) && tracks.isTypeSelected(C.TRACK_TYPE_AUDIO)) {
+                    playbackStarted = true
+                }
                 if (!isPlaying) {
                     overlay = true
                     save()
@@ -200,6 +283,7 @@ internal fun TvPlayback(
             }
 
             override fun onRenderedFirstFrame() {
+                playbackStarted = true
                 probe("player first frame " + player.videoSize.width + "x" + player.videoSize.height)
             }
 
@@ -210,13 +294,7 @@ internal fun TvPlayback(
             }
 
             override fun onPlayerError(exception: PlaybackException) {
-                error = when (exception.errorCode) {
-                    PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
-                    PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
-                    PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,
-                    PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED -> "该线路不是受支持的视频格式"
-                    else -> "播放失败，请重试或返回切换线路"
-                }
+                error = classifyPlaybackFailure(exception.errorCode)
                 overlay = true
                 probe("player error=" + exception.errorCodeName)
             }
@@ -263,15 +341,15 @@ internal fun TvPlayback(
     LaunchedEffect(player, state) {
         if (state == Player.STATE_ENDED && model.autoNext && model.canStepEpisode(1)) model.stepEpisode(1)
     }
-    LaunchedEffect(player, playing, overlay, showRate, timelineFocused, controlActivity) {
-        if (playing && overlay && !showRate && !timelineFocused) {
+    LaunchedEffect(player, playing, overlay, showRate, showLines, timelineFocused, controlActivity) {
+        if (playing && overlay && !showRate && !showLines && !timelineFocused) {
             delay(3600)
             overlay = false
         }
     }
 
     // If playback failed, hiding the error overlay would leave a blank player.
-    BackHandler(enabled = overlay && !showRate && error == null) { overlay = false }
+    BackHandler(enabled = overlay && !showRate && !showLines && error == null) { overlay = false }
 
     Box(
         Modifier.fillMaxSize().background(Color.Black).onPreviewKeyEvent {
@@ -303,7 +381,12 @@ internal fun TvPlayback(
         )
     ) {
         AndroidView(
-            factory = { PlayerView(it).apply { useController = false; isFocusable = false; this.player = player } },
+            factory = { PlayerView(it).apply {
+                useController = false
+                isFocusable = false
+                descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                this.player = player
+            } },
             update = { it.player = player },
             modifier = Modifier.fillMaxSize()
         )
@@ -319,9 +402,12 @@ internal fun TvPlayback(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
-                    WebAction("上一集", { model.stepEpisode(-1) }, look = ButtonLook.HeroOutline, enabled = model.canStepEpisode(-1) && !model.busy)
-                    WebAction("下一集", { model.stepEpisode(1) }, look = ButtonLook.HeroOutline, enabled = model.canStepEpisode(1) && !model.busy)
-                    WebAction("倍速 " + rateLabel(model.rate), { showRate = true }, Modifier.focusRequester(rateFocus), ButtonLook.HeroOutline)
+                    WebAction("上一集", { model.stepEpisode(-1) }, controlFocus(PlaybackControl.Previous), ButtonLook.HeroOutline, enabled = previousEnabled)
+                    WebAction("下一集", { model.stepEpisode(1) }, controlFocus(PlaybackControl.Next), ButtonLook.HeroOutline, enabled = nextEnabled)
+                    WebAction("倍速 " + rateLabel(model.rate), { showRate = true }, controlFocus(PlaybackControl.Rate), ButtonLook.HeroOutline)
+                    if (hasAlternatives) WebAction("切换线路", { openLines(PlaybackControl.Lines) }, controlFocus(PlaybackControl.Lines),
+                        ButtonLook.HeroOutline, enabled = !model.busy)
+                    if (canSwitchLine) WebAction("重试", ::retry, controlFocus(PlaybackControl.Retry), ButtonLook.HeroOutline, enabled = !model.busy)
                     if (model.busy) Text("正在切集…", color = Color.White, fontSize = 13.sp)
                     else model.error?.let { Text(it, color = Color(0xffffa29e), fontSize = 13.sp) }
                 }
@@ -334,20 +420,18 @@ internal fun TvPlayback(
                     onFocusChange = { timelineFocused = it },
                     currentPosition = { player.currentPosition },
                     onSeekTo = ::seekTo,
-                    modifier = Modifier.focusRequester(timelineFocus).focusProperties {
-                        up = rateFocus
-                        down = playFocus
-                    }
+                    modifier = controlFocus(PlaybackControl.Timeline)
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
-                    WebAction("后退 10 秒", { seek(-SeekStepMs) }, timelineEntry, ButtonLook.HeroOutline, Glyph.Left, enabled = canSeek)
+                    WebAction("后退 10 秒", { seek(-SeekStepMs) }, controlFocus(PlaybackControl.Rewind), ButtonLook.HeroOutline, Glyph.Left, enabled = seekButtonsEnabled)
                     WebAction(
-                        when { error != null -> "重试"; playing -> "暂停"; else -> "播放" }, ::toggle,
-                        timelineEntry.focusRequester(playFocus), ButtonLook.Hero, if (playing) Glyph.Pause else Glyph.Play
+                        when { canSwitchLine -> "换线播放"; error != null -> "重试"; playing -> "暂停"; else -> "播放" }, ::toggle,
+                        controlFocus(PlaybackControl.Play), ButtonLook.Hero, if (playing) Glyph.Pause else Glyph.Play,
+                        enabled = !model.busy
                     )
-                    WebAction("前进 10 秒", { seek(SeekStepMs) }, timelineEntry, ButtonLook.HeroOutline, Glyph.Right, enabled = canSeek)
+                    WebAction("前进 10 秒", { seek(SeekStepMs) }, controlFocus(PlaybackControl.Forward), ButtonLook.HeroOutline, Glyph.Right, enabled = seekButtonsEnabled)
                     Text(
-                        error ?: when (state) {
+                        error?.message(hasAlternatives) ?: when (state) {
                             Player.STATE_BUFFERING -> "缓冲中…"
                             Player.STATE_ENDED -> "播放结束"
                             Player.STATE_IDLE -> "正在准备…"
@@ -355,39 +439,107 @@ internal fun TvPlayback(
                         },
                         modifier = Modifier.weight(1f), color = if (error == null) Color.White else Color(0xFFFFA29E), fontSize = 14.sp
                     )
-                    WebAction("返回详情", onReturn, look = ButtonLook.HeroOutline)
+                    WebAction("返回详情", onReturn, controlFocus(PlaybackControl.Return), ButtonLook.HeroOutline)
                 }
             }
         }
     }
 
     if (showRate) TvDialog("播放速度", ::closeRates) {
+        val rates = remember { TvPlaybackRates.associateWith { FocusRequester() } }
         Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            TvPlaybackRates.forEach { rate ->
+            TvPlaybackRates.forEachIndexed { index, rate ->
                 val selected = rate == model.rate
                 WebAction(
                     rateLabel(rate), { model.changeRate(rate); closeRates() },
-                    if (selected) Modifier.focusRequester(selectedRateFocus) else Modifier,
+                    Modifier.focusRequester(rates.getValue(rate)).focusProperties {
+                        left = TvPlaybackRates.getOrNull(index - 1)?.let(rates::getValue) ?: FocusRequester.Cancel
+                        right = TvPlaybackRates.getOrNull(index + 1)?.let(rates::getValue) ?: FocusRequester.Cancel
+                        up = FocusRequester.Cancel
+                        down = FocusRequester.Cancel
+                    },
                     if (selected) ButtonLook.Selected else ButtonLook.Outline
                 )
             }
         }
-        LaunchedEffect(selectedRateFocus) {
+        LaunchedEffect(rates) {
             awaitFrame()
-            runCatching { selectedRateFocus.requestFocus() }
+            val target = rates[model.rate] ?: rates.getValue(TvPlaybackRates.first())
+            runCatching { target.requestFocus() }
         }
     }
-    LaunchedEffect(player, overlay, showRate) {
+    if (showLines) PlaybackLinesDialog(
+        options = lineOptions,
+        preferAlternative = canSwitchLine,
+        close = ::closeLines,
+        select = { target ->
+            closeLines()
+            model.switchPlaybackLine(target)
+        }
+    )
+    LaunchedEffect(player, overlay, showRate, showLines, focusRows) {
         if (!overlay) timelineFocused = false
-        if (!showRate) {
+        if (!showRate && !showLines) {
             awaitFrame()
-            val focus = when {
-                !overlay -> hiddenFocus
-                restoringRateFocus -> rateFocus
-                else -> playFocus
-            }
+            val focus = if (!overlay) hiddenFocus else focusRequesters.getValue(focusRows.restore(restoringFocus ?: lastFocused))
             runCatching { focus.requestFocus() }
-            restoringRateFocus = false
+            restoringFocus = null
+        }
+    }
+}
+
+@Composable
+private fun PlaybackLinesDialog(
+    options: List<PlaybackLineOption>,
+    preferAlternative: Boolean,
+    close: () -> Unit,
+    select: (Selection) -> Unit
+) {
+    val cancelFocus = remember { FocusRequester() }
+    val initialIndex = options.indexOfFirst { if (preferAlternative) !it.selected else it.selected }.coerceAtLeast(0)
+    val list = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
+    val requesters = remember(options) { options.associate { it.selection to FocusRequester() } }
+    TvDialog("切换播放线路", close) {
+        Text("仅显示同一集可明确对应的线路。各线路分别保存播放进度。", color = web.secondary, fontSize = 14.sp)
+        LazyColumn(
+            Modifier.fillMaxWidth().heightIn(max = 230.dp),
+            state = list,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            items(options, key = { it.selection.lineIndex }) { option ->
+                val description = when {
+                    option.selected -> "（当前线路）"
+                    option.direct -> "（视频直链）"
+                    else -> ""
+                }
+                WebAction(option.label + description, { if (option.selected) close() else select(option.selection) },
+                    Modifier.fillMaxWidth().focusRequester(requesters.getValue(option.selection)).focusProperties {
+                        left = FocusRequester.Cancel
+                        right = FocusRequester.Cancel
+                        if (option == options.firstOrNull()) up = FocusRequester.Cancel
+                        if (option == options.lastOrNull()) down = cancelFocus
+                    },
+                    if (option.selected) ButtonLook.Selected else ButtonLook.Outline)
+            }
+        }
+        TvDialogActions {
+            WebAction("取消", close, Modifier.focusRequester(cancelFocus).focusProperties {
+                left = FocusRequester.Cancel
+                right = FocusRequester.Cancel
+                down = FocusRequester.Cancel
+                val visibleIndex = list.layoutInfo.visibleItemsInfo.lastOrNull()?.index
+                options.getOrNull(visibleIndex ?: -1)?.let { up = requesters.getValue(it.selection) }
+            })
+        }
+        LaunchedEffect(initialIndex, requesters) {
+            if (options.isEmpty()) {
+                awaitFrame()
+                runCatching { cancelFocus.requestFocus() }
+            } else {
+                list.scrollToItem(initialIndex)
+                awaitFrame()
+                runCatching { requesters.getValue(options[initialIndex].selection).requestFocus() }
+            }
         }
     }
 }

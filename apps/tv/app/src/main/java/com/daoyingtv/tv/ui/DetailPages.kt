@@ -2,6 +2,7 @@ package com.daoyingtv.tv.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -50,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import com.daoyingtv.tv.TvModel
+import com.daoyingtv.tv.episodePageFocusIndex
 import com.daoyingtv.tv.data.Card
 import com.daoyingtv.tv.data.Detail
 import com.daoyingtv.tv.data.Shelf
@@ -73,10 +76,21 @@ internal fun DetailPage(model: TvModel, entry: FocusRequester) {
         item.kind != "cms" && model.tmdbDetails != null -> TmdbPage(model, model.tmdbDetails ?: return, entry)
         item.kind == "cms" && model.details != null -> CmsDetailPage(model, item, model.details ?: return, entry)
         else -> Box(Modifier.fillMaxSize().padding(18.dp), contentAlignment = Alignment.Center) {
+            val header = HeaderTarget.current
+            val nav = NavTarget.current
+            val retry = remember { FocusRequester() }
             StatusPanel(model.error ?: "正在加载作品资料…") {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    WebAction("返回", { model.back() }, Modifier.focusRequester(entry), icon = Glyph.Left)
-                    if (model.error != null) WebAction("重试", model::fetchDetail)
+                Row(Modifier.focusGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    WebAction("返回", { model.back() }, Modifier.focusRequester(entry).focusProperties {
+                        if (header != null) up = header
+                        if (nav != null) left = nav
+                        right = if (model.error != null) retry else FocusRequester.Cancel
+                    }, icon = Glyph.Left)
+                    if (model.error != null) WebAction("重试", model::fetchDetail, Modifier.focusRequester(retry).focusProperties {
+                        if (header != null) up = header
+                        left = entry
+                        right = FocusRequester.Cancel
+                    })
                 }
             }
         }
@@ -90,6 +104,7 @@ private fun TmdbPage(model: TvModel, detail: TmdbDetail, entry: FocusRequester) 
     val item = detail.card
     val list = rememberLazyListState()
     val nav = NavTarget.current
+    val header = HeaderTarget.current
     LazyColumn(state = list, modifier = Modifier.fillMaxSize(), contentPadding = PagePadding, verticalArrangement = Arrangement.spacedBy(13.dp)) {
         item("title") {
             Box(Modifier.fillMaxWidth().height(246.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xff101318))) {
@@ -102,7 +117,11 @@ private fun TmdbPage(model: TvModel, detail: TmdbDetail, entry: FocusRequester) 
                     Text("选择播放源，开始观看", color = Color(0xffdedede), fontSize = 14.sp)
                 }
                 Box(Modifier.align(Alignment.BottomEnd).padding(20.dp)) {
-                    FavoriteAction(model, Modifier.focusRequester(entry).focusProperties { if (nav != null) left = nav }, true)
+                    FavoriteAction(model, Modifier.focusRequester(entry).focusProperties {
+                        if (nav != null) left = nav
+                        if (header != null) up = header
+                        right = FocusRequester.Cancel
+                    }, true)
                 }
             }
         }
@@ -112,20 +131,29 @@ private fun TmdbPage(model: TvModel, detail: TmdbDetail, entry: FocusRequester) 
                     Text("播放源", color = p.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                     val seasons = detail.seasons
                     model.requestedEpisode?.let { Text("正在找第 " + it + " 集的播放源", color = p.secondary, fontSize = 13.sp) }
-                    if (seasons.size > 1) LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                        itemsIndexed(seasons, key = { _, season -> season.number }) { _, item ->
+                    if (seasons.size > 1) LazyRow(Modifier.focusGroup(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        itemsIndexed(seasons, key = { _, season -> season.number }) { index, item ->
                             WebAction(item.title.ifBlank { "第 " + item.number + " 季" }, { model.changeSeason(item.number) },
+                                Modifier.rowEdge(index, seasons.size, nav),
                                 look = if (model.season == item.number) ButtonLook.Selected else ButtonLook.Outline)
                         }
                     }
                     when {
                         model.matches.isNotEmpty() -> {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                                itemsIndexed(model.matches, key = { _, card -> card.key }) { _, card ->
-                                    SourceCard(card, tileKey("source", card) == model.focusKey) {
-                                        model.open(card, originKey = tileKey("source", card))
+                            val sources = model.matches
+                            val sourceList = rememberLazyListState()
+                            val restoreIndex = sources.indexOfFirst { tileKey("source", it) == model.focusKey }
+                            LazyRow(Modifier.focusGroup(), state = sourceList, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                                itemsIndexed(sources, key = { _, card -> card.key }) { index, card ->
+                                    val key = tileKey("source", card)
+                                    SourceCard(card, restoreIndex == index, Modifier.rowEdge(index, sources.size, nav),
+                                        onFocusRestored = { model.rememberFocus(key) }) {
+                                        model.open(card, originKey = key)
                                     }
                                 }
+                            }
+                            LaunchedEffect(restoreIndex) {
+                                if (restoreIndex >= 0) sourceList.scrollToItem(restoreIndex)
                             }
                             val status = if (model.matchBusy) "仍在匹配其他源…" else model.matchError
                             status?.let { Text(it, color = p.secondary, fontSize = 13.sp) }
@@ -145,26 +173,28 @@ private fun TmdbPage(model: TvModel, detail: TmdbDetail, entry: FocusRequester) 
         }
         item("tabs") {
             Column {
-                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    DetailTab.entries.filter { it != DetailTab.Episodes || item.kind == "tv" }
-                        .forEach { candidate -> UnderlineTab(candidate.label, candidate == tab) {
+                val tabs = DetailTab.entries.filter { it != DetailTab.Episodes || item.kind == "tv" }
+                Row(Modifier.focusGroup(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    tabs.forEachIndexed { index, candidate ->
+                        UnderlineTab(candidate.label, candidate == tab, Modifier.rowEdge(index, tabs.size, nav)) {
                             tab = candidate
                             if (candidate == DetailTab.Episodes && model.seasonInfo == null && !model.seasonInfoBusy) model.fetchSeason()
-                        } }
+                        }
+                    }
                 }
                 Spacer(Modifier.fillMaxWidth().height(1.dp).background(p.border))
             }
         }
         item("facts") {
             when (tab) {
-                DetailTab.Overview -> WorkInfo(item, detail.tagline, detail.genres, detail.runtime)
+                DetailTab.Overview -> WorkInfo(item, detail.tagline, detail.genres, detail.runtime, detailReadingFocus(list, 3))
                 DetailTab.Cast -> {
                     if (detail.cast.isEmpty()) StatusPanel("暂无演员资料")
-                    else LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        itemsIndexed(detail.cast) { _, actor ->
+                    else LazyRow(Modifier.focusGroup(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        itemsIndexed(detail.cast) { index, actor ->
                             var focused by remember(actor.name) { mutableStateOf(false) }
                             val shape = RoundedCornerShape(7.dp)
-                            Column(Modifier.width(96.dp).onFocusChangedCompat { focused = it }
+                            Column(Modifier.width(96.dp).rowEdge(index, detail.cast.size, nav).onFocusChangedCompat { focused = it }
                                 .border(if (focused) 2.dp else 0.dp, if (focused) p.focus else Color.Transparent, shape)
                                 .focusable().padding(3.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Artwork(actor.image, Modifier.fillMaxWidth().aspectRatio(3f / 4f).clip(RoundedCornerShape(7.dp)))
@@ -180,17 +210,24 @@ private fun TmdbPage(model: TvModel, detail: TmdbDetail, entry: FocusRequester) 
                         model.seasonInfoBusy -> StatusPanel("加载分集资料中…")
                         model.seasonInfoError -> StatusPanel("本季分集资料暂不可用") { WebAction("重试", model::fetchSeason) }
                         data == null || data.episodes.isEmpty() -> StatusPanel("暂无分集资料")
-                        else -> SeasonList(model)
+                        else -> SeasonList(model) { number ->
+                            model.findEpisode(number)
+                            model.matches.firstOrNull()?.let { source ->
+                                model.restoreFocus(tileKey("source", source))
+                            }
+                        }
                     }
                 }
                 DetailTab.Related -> {
                     if (detail.related.isEmpty()) StatusPanel("暂无相关推荐")
-                    else PosterShelf(Shelf("相关推荐", detail.related), "related", model.focusKey) { card, key -> model.open(card, originKey = key) }
+                    else PosterShelf(Shelf("相关推荐", detail.related), "related", model.focusKey, onFocused = model::rememberFocus) { card, key -> model.open(card, originKey = key) }
                 }
             }
         }
     }
-    LaunchedEffect(model.requestedEpisode) { if (model.requestedEpisode != null) list.animateScrollToItem(1) }
+    LaunchedEffect(model.requestedEpisode) {
+        if (model.requestedEpisode != null && model.focusKey?.startsWith("source|") != true) list.animateScrollToItem(1)
+    }
     LaunchedEffect(model.focusKey) {
         when {
             model.focusKey?.startsWith("source|") == true -> list.scrollToItem(1)
@@ -202,15 +239,89 @@ private fun TmdbPage(model: TvModel, detail: TmdbDetail, entry: FocusRequester) 
     }
 }
 
+/** Transfer focus to an item on the destination page before the old pagination control disappears. */
+private class EpisodePager(private val total: Int, private val pageSize: Int, initialEpisode: Int = 0) {
+    val lastPage = (total - 1).coerceAtLeast(0) / pageSize
+    var page by mutableIntStateOf(initialEpisode.coerceAtLeast(0).div(pageSize).coerceAtMost(lastPage))
+        private set
+    val offset get() = page * pageSize
+    private val requester = FocusRequester()
+    private var targetIndex by mutableIntStateOf(-1)
+    private var pending by mutableStateOf(false)
+
+    fun move(delta: Int) {
+        val destination = page + delta
+        val target = episodePageFocusIndex(total, pageSize, page, destination) ?: return
+        focusItem(target)
+    }
+
+    fun focusItem(index: Int) {
+        if (index !in 0 until total) return
+        targetIndex = index
+        pending = true
+        page = index / pageSize
+    }
+
+    fun focusModifier(index: Int): Modifier = if (index == targetIndex) Modifier.focusRequester(requester) else Modifier
+
+    @Composable
+    fun RestoreFocus() {
+        LaunchedEffect(page, pending) {
+            if (!pending) return@LaunchedEffect
+            // The destination row is attached by the next frame, including a shortened last page.
+            repeat(2) {
+                awaitFrame()
+                if (runCatching { requester.requestFocus() }.getOrDefault(false)) {
+                    pending = false
+                    return@LaunchedEffect
+                }
+            }
+            pending = false
+        }
+    }
+}
+
+private fun Modifier.rowEdge(index: Int, count: Int, nav: FocusRequester?): Modifier = focusProperties {
+    if (index == 0 && nav != null) left = nav
+    if (index == count - 1) right = FocusRequester.Cancel
+}
+
+/** Both controls and the last episode row are in the same composed lazy item. */
 @Composable
-private fun SeasonList(model: TvModel) {
+private fun EpisodePageActions(
+    pager: EpisodePager, previous: FocusRequester, next: FocusRequester,
+    previousUp: FocusRequester, nextUp: FocusRequester,
+    modifier: Modifier = Modifier, showCount: Boolean = false
+) {
+    Row(modifier.focusGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp, if (showCount) Alignment.End else Alignment.Start),
+        verticalAlignment = Alignment.CenterVertically) {
+        WebAction("上一页", { pager.move(-1) }, Modifier.focusRequester(previous).focusProperties {
+            up = previousUp
+            left = FocusRequester.Cancel
+            right = if (pager.page < pager.lastPage) next else FocusRequester.Cancel
+        }, enabled = pager.page > 0)
+        if (showCount) Text((pager.page + 1).toString() + " / " + (pager.lastPage + 1), color = web.secondary, fontSize = 13.sp)
+        WebAction("下一页", { pager.move(1) }, Modifier.focusRequester(next).focusProperties {
+            up = nextUp
+            left = if (pager.page > 0) previous else FocusRequester.Cancel
+            right = FocusRequester.Cancel
+        }, enabled = pager.page < pager.lastPage)
+    }
+}
+
+@Composable
+private fun SeasonList(model: TvModel, findEpisode: (Int) -> Unit) {
     val data = model.seasonInfo ?: return
     val p = web
-    var page by remember(data) { mutableStateOf(0) }
-    val lastPage = (data.episodes.size - 1).coerceAtLeast(0) / 8
+    val nav = NavTarget.current
+    val pager = remember(data) { EpisodePager(data.episodes.size, 8) }
+    val episodes = data.episodes.drop(pager.offset).take(8)
+    val targets = remember(pager.page, episodes.size) { List(episodes.size) { FocusRequester() } }
+    val previous = remember { FocusRequester() }
+    val next = remember { FocusRequester() }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (data.synopsis.isNotBlank()) Text(data.synopsis, color = p.secondary, fontSize = 14.sp, maxLines = 5, overflow = TextOverflow.Ellipsis)
-        data.episodes.drop(page * 8).take(8).forEach { episode ->
+        episodes.forEachIndexed { index, episode ->
             InfoPanel {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (episode.still != null) Artwork(episode.still, Modifier.width(85.dp).height(48.dp).clip(RoundedCornerShape(5.dp)))
@@ -219,25 +330,38 @@ private fun SeasonList(model: TvModel) {
                         Text(listOf(episode.airDate, episode.synopsis.ifBlank { "暂无本集简介" }).filter(String::isNotBlank).joinToString(" · "),
                             color = p.secondary, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
-                    WebAction("找源播放", { model.findEpisode(episode.number) })
+                    WebAction("找源播放", { findEpisode(episode.number) },
+                        Modifier.focusRequester(targets[index]).then(pager.focusModifier(pager.offset + index)).focusProperties {
+                            if (nav != null) left = nav
+                            right = FocusRequester.Cancel
+                            targets.getOrNull(index - 1)?.let { up = it }
+                            down = targets.getOrNull(index + 1) ?: when {
+                                pager.page < pager.lastPage -> next
+                                pager.page > 0 -> previous
+                                else -> FocusRequester.Default
+                            }
+                        })
                 }
             }
         }
-        if (lastPage > 0) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            WebAction("上一页", { page-- }, enabled = page > 0)
-            WebAction("下一页", { page++ }, enabled = page < lastPage)
+        if (pager.lastPage > 0 && targets.isNotEmpty()) {
+            EpisodePageActions(pager, previous, next, targets.last(), targets.last())
         }
+        pager.RestoreFocus()
     }
 }
 
 @Composable
-private fun SourceCard(card: Card, restore: Boolean, onClick: () -> Unit) {
+private fun SourceCard(card: Card, restore: Boolean, modifier: Modifier, onFocusRestored: () -> Unit, onClick: () -> Unit) {
     val p = web
     val target = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(8.dp)
-    Row(Modifier.width(181.dp).then(if (restore) Modifier.focusRequester(target) else Modifier)
-        .onFocusChangedCompat { focused = it }
+    Row(modifier.width(181.dp).then(if (restore) Modifier.focusRequester(target) else Modifier)
+        .onFocusChangedCompat {
+            focused = it
+            if (it && restore) onFocusRestored()
+        }
         .background(if (focused) p.selection else p.elevated, shape).border(if (focused) 2.dp else 1.dp, if (focused) p.focus else p.border, shape)
         .tvClick(onClick).padding(9.dp), horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
         Artwork(card.poster, Modifier.width(37.dp).height(51.dp).clip(RoundedCornerShape(4.dp)))
@@ -246,7 +370,12 @@ private fun SourceCard(card: Card, restore: Boolean, onClick: () -> Unit) {
             Text(card.title, color = p.secondary, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
-    LaunchedEffect(restore) { if (restore) { awaitFrame(); runCatching { target.requestFocus() } } }
+    LaunchedEffect(restore) {
+        if (restore) repeat(2) {
+            awaitFrame()
+            if (runCatching { target.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
+        }
+    }
 }
 
 @Composable
@@ -257,11 +386,30 @@ private fun CmsDetailPage(model: TvModel, item: Card, detail: Detail, entry: Foc
     val scrollScope = rememberCoroutineScope()
     val canPlay = line?.episodes?.isNotEmpty() == true
     val nav = NavTarget.current
+    val header = HeaderTarget.current
+    val back = remember { FocusRequester() }
+    val favorite = remember { FocusRequester() }
+    // Boundary transfers to another lazy item first scroll it into composition; never
+    // dereference a requester attached to an item that may be disposed.
+    fun jumpTo(index: Int, target: FocusRequester) {
+        scrollScope.launch {
+            list.scrollToItem(index)
+            repeat(2) {
+                awaitFrame()
+                if (runCatching { target.requestFocus() }.getOrDefault(false)) return@launch
+            }
+        }
+    }
+    fun Modifier.jumpDownToPlay() = onKeyEvent {
+        if (it.type == KeyEventType.KeyDown && it.key == Key.DirectionDown && canPlay && !model.busy) {
+            jumpTo(1, entry)
+            true
+        } else false
+    }
     val pageSize = 20
     val total = line?.episodes?.size ?: 0
-    val lastPage = ((total - 1).coerceAtLeast(0)) / pageSize
-    var episodePage by remember(item.key, model.lineIndex) {
-        mutableIntStateOf((model.selection?.episodeIndex ?: 0).div(pageSize).coerceIn(0, lastPage))
+    val pager = remember(item.key, model.lineIndex, total) {
+        EpisodePager(total, pageSize, model.selection?.episodeIndex ?: 0)
     }
     LazyColumn(
         state = list, modifier = Modifier.fillMaxSize(),
@@ -269,11 +417,19 @@ private fun CmsDetailPage(model: TvModel, item: Card, detail: Detail, entry: Foc
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item("breadcrumbs") {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().focusGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 WebAction("返回", { model.back() },
-                    if (canPlay) Modifier else Modifier.focusRequester(entry), icon = Glyph.Left, look = ButtonLook.Plain)
+                    Modifier.focusRequester(back).then(if (canPlay) Modifier else Modifier.focusRequester(entry)).focusProperties {
+                        if (header != null) up = header
+                        if (nav != null) left = nav
+                        right = favorite
+                    }.jumpDownToPlay(), icon = Glyph.Left, look = ButtonLook.Plain)
                 Text(item.sourceName, color = p.secondary, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                FavoriteAction(model)
+                FavoriteAction(model, Modifier.focusRequester(favorite).focusProperties {
+                    if (header != null) up = header
+                    left = back
+                    right = FocusRequester.Cancel
+                }.jumpDownToPlay())
             }
         }
         item("player-art") {
@@ -290,7 +446,15 @@ private fun CmsDetailPage(model: TvModel, item: Card, detail: Detail, entry: Foc
                     val saved = line?.episodes?.getOrNull(episode)?.let { model.resumePosition(line, it) } ?: 0L
                     WebAction(
                         if (saved > 0) "继续观看" else "开始播放", { model.play(episode) },
-                        (if (canPlay) Modifier.focusRequester(entry) else Modifier).focusProperties { if (nav != null) left = nav },
+                        (if (canPlay) Modifier.focusRequester(entry) else Modifier).focusProperties {
+                            if (nav != null) left = nav
+                            right = FocusRequester.Cancel
+                        }.onKeyEvent {
+                            if (it.type == KeyEventType.KeyDown && it.key == Key.DirectionUp) {
+                                jumpTo(0, back)
+                                true
+                            } else false
+                        },
                         ButtonLook.Hero, Glyph.Play, enabled = canPlay && !model.busy
                     )
                 }
@@ -304,9 +468,10 @@ private fun CmsDetailPage(model: TvModel, item: Card, detail: Detail, entry: Foc
                         model.error?.let { Text(it, color = p.error, fontSize = 13.sp) }
                         if (model.busy) Text("正在加载播放地址…", color = p.secondary, fontSize = 13.sp)
                     }
-                    if (detail.lines.size > 1) LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    if (detail.lines.size > 1) LazyRow(Modifier.focusGroup(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                         itemsIndexed(detail.lines) { i, line ->
-                            WebAction(line.name, { model.chooseLine(i) }, look = if (i == model.lineIndex) ButtonLook.Selected else ButtonLook.Outline)
+                            WebAction(line.name, { model.chooseLine(i) }, Modifier.rowEdge(i, detail.lines.size, nav),
+                                look = if (i == model.lineIndex) ButtonLook.Selected else ButtonLook.Outline)
                         }
                     }
                     model.requestedEpisode?.let {
@@ -315,26 +480,44 @@ private fun CmsDetailPage(model: TvModel, item: Card, detail: Detail, entry: Foc
                     }
                     if (line == null) Text("这个来源没有可播放的线路", color = p.secondary, fontSize = 14.sp)
                     else {
-                        val offset = episodePage * pageSize
-                        line.episodes.drop(offset).take(pageSize).chunked(5).forEachIndexed { row, episodes ->
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                        val offset = pager.offset
+                        val visible = line.episodes.drop(offset).take(pageSize)
+                        val targets = remember(pager, pager.page, visible.size) { List(visible.size) { FocusRequester() } }
+                        val previous = remember(pager) { FocusRequester() }
+                        val next = remember(pager) { FocusRequester() }
+                        val columns = 5
+                        visible.chunked(columns).forEachIndexed { row, episodes ->
+                            Row(Modifier.fillMaxWidth().focusGroup(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                                 episodes.forEachIndexed { col, episode ->
-                                    val index = offset + row * 5 + col
+                                    val local = row * columns + col
+                                    val index = offset + local
                                     val selected = model.selection?.let { it.lineIndex == model.lineIndex && it.episodeIndex == index } == true
                                     val resume = model.resumePosition(line, episode)
                                     WebAction(episode.name + if (resume > 0) " · 续播" else "", { model.play(index) },
-                                        Modifier.weight(1f),
+                                        Modifier.weight(1f).focusRequester(targets[local]).then(pager.focusModifier(index)).focusProperties {
+                                            left = if (col > 0) targets[local - 1] else nav ?: FocusRequester.Cancel
+                                            right = if (col < episodes.lastIndex) targets[local + 1] else FocusRequester.Cancel
+                                            verticalGridNeighbor(visible.size, columns, local, -1)?.let { up = targets[it] }
+                                            val below = verticalGridNeighbor(visible.size, columns, local, 1)
+                                            down = if (below != null) targets[below] else when {
+                                                pager.page > 0 && pager.page < pager.lastPage -> if (col == episodes.lastIndex) next else previous
+                                                pager.page < pager.lastPage -> next
+                                                pager.page > 0 -> previous
+                                                else -> FocusRequester.Default
+                                            }
+                                        },
                                         look = if (selected) ButtonLook.Selected else ButtonLook.Outline, enabled = !model.busy)
                                 }
-                                repeat(5 - episodes.size) { Spacer(Modifier.weight(1f)) }
+                                repeat(columns - episodes.size) { Spacer(Modifier.weight(1f)) }
                             }
                         }
-                        if (lastPage > 0) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            WebAction("上一页", { episodePage -= 1 }, enabled = episodePage > 0)
-                            Text((episodePage + 1).toString() + " / " + (lastPage + 1), color = p.secondary, fontSize = 13.sp)
-                            WebAction("下一页", { episodePage += 1 }, enabled = episodePage < lastPage)
+                        if (pager.lastPage > 0 && targets.isNotEmpty()) {
+                            val lastRowStart = (targets.lastIndex / columns) * columns
+                            val previousIndex = maxOf(lastRowStart, targets.lastIndex - 1)
+                            EpisodePageActions(pager, previous, next, targets[previousIndex], targets.last(),
+                                Modifier.fillMaxWidth(), showCount = true)
                         }
+                        pager.RestoreFocus()
                     }
                 }
             }
@@ -351,22 +534,23 @@ private fun CmsDetailPage(model: TvModel, item: Card, detail: Detail, entry: Foc
                         detail.actors.takeIf(String::isNotBlank)?.let { "主演：" + it }
                     ).filterNotNull().joinToString("  "),
                     listOf(detail.genre).filter(String::isNotBlank), 0,
-                    modifier = Modifier.onKeyEvent {
-                        if (it.type != KeyEventType.KeyDown || it.key != Key.DirectionDown || !list.canScrollForward) {
-                            return@onKeyEvent false
-                        }
-                        // The synopsis can be longer than the viewport and has no next focus target.
-                        scrollScope.launch { list.scrollBy(list.layoutInfo.viewportSize.height * .45f) }
-                        true
-                    }.focusable() // Enables D-pad reading without drawing a selection outline.
+                    modifier = detailReadingFocus(list, 3)
                 )
             }
         }
     }
-    // Keep the remembered episode selected without moving the page away from the player.
+    // A return from the player resumes on the same episode, including paginated lists.
     LaunchedEffect(item.key) {
-        awaitFrame()
-        runCatching { entry.requestFocus() }
+        val selected = model.selection?.episodeIndex
+        if (model.focusKey == "episode" && selected != null) {
+            list.scrollToItem(2)
+            awaitFrame()
+            pager.focusItem(selected)
+            model.rememberFocus("episode")
+        } else {
+            awaitFrame()
+            runCatching { entry.requestFocus() }
+        }
     }
 }
 
@@ -385,6 +569,32 @@ internal fun UnderlineTab(label: String, active: Boolean, modifier: Modifier = M
             padding = PaddingValues(horizontal = 8.dp, vertical = 5.dp), minHeight = 34.dp)
         Spacer(Modifier.height(2.dp).width(32.dp).align(Alignment.CenterHorizontally).background(if (active) web.focus else Color.Transparent))
     }
+}
+
+@Composable
+private fun detailReadingFocus(list: LazyListState, itemIndex: Int): Modifier {
+    val p = web
+    val nav = NavTarget.current
+    val scope = rememberCoroutineScope()
+    var focused by remember { mutableStateOf(false) }
+    return Modifier.onFocusChangedCompat { focused = it }
+        .focusProperties {
+            if (nav != null) left = nav
+            right = FocusRequester.Cancel
+        }
+        .border(if (focused) 2.dp else 0.dp, if (focused) p.focus else Color.Transparent, RoundedCornerShape(9.dp))
+        .onKeyEvent {
+            if (it.type != KeyEventType.KeyDown) return@onKeyEvent false
+            val step = list.layoutInfo.viewportSize.height * .45f
+            val distance = when {
+                it.key == Key.DirectionDown && list.canScrollForward -> step
+                it.key == Key.DirectionUp && list.firstVisibleItemIndex == itemIndex && list.firstVisibleItemScrollOffset > 0 ->
+                    -minOf(step, list.firstVisibleItemScrollOffset.toFloat())
+                else -> return@onKeyEvent false
+            }
+            scope.launch { list.scrollBy(distance) }
+            true
+        }.focusable()
 }
 
 @Composable

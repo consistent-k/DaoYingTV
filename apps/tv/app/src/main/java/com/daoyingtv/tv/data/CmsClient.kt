@@ -71,7 +71,7 @@ internal class CmsClient(private val source: TvSource, resources: Resources) {
             .header("Referer", source.url.newBuilder().encodedPath("/").query(null).build().toString()).build()
         return runRequest(http, request) { response ->
             val result = try {
-                JSONObject(boundedBytes(response, 4_000_000).toString(Charsets.UTF_8).trimStart('﻿'))
+                JSONObject(boundedBytes(response, 4_000_000).toString(Charsets.UTF_8).trimStart('\uFEFF'))
             } catch (_: JSONException) {
                 throw DaoYingException("视频源没有返回有效的 CMS JSON")
             }
@@ -114,9 +114,8 @@ internal fun parseCmsLines(names: String, urls: String): List<Line> {
         val episodes = line.split('#').filter(String::isNotBlank).mapIndexedNotNull { ordinal, raw ->
             val split = raw.indexOf('$')
             val address = raw.substring(split + 1).trim()
-            if (address.isEmpty()) null else Episode(
-                (if (split < 0) "" else raw.substring(0, split)).trim().ifBlank { "第${ordinal + 1}集" }, address
-            )
+            val title = (if (split < 0) "" else raw.substring(0, split)).trim()
+            if (address.isEmpty()) null else Episode(title.ifBlank { "第${ordinal + 1}集" }, address, title.isNotBlank())
         }
         if (episodes.isEmpty()) null else Line(labels.getOrNull(index).orEmpty().trim().ifBlank { "线路${index + 1}" }, episodes)
     }

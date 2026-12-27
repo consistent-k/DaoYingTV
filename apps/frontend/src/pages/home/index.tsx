@@ -5,7 +5,6 @@ import { Link, Navigate } from 'react-router';
 
 import { useStyles } from './styles';
 
-import ContinueWatching from '@/components/ContinueWatching';
 import FeaturedCarousel from '@/components/FeaturedCarousel';
 import Loading from '@/components/Loading';
 import PersonalRecommendations from '@/components/PersonalRecommendations';
@@ -13,7 +12,7 @@ import { useTmdbHome } from '@/hooks/useTmdb';
 import useAppConfigStore from '@/store/useAppConfigStore';
 import useTmdbStore from '@/store/useTmdbStore';
 import { tmdbDetailPath } from '@/utils/detailRoutes';
-import { getBackdropUrl, getPosterUrl } from '@/utils/tmdb';
+import { getPosterUrl } from '@/utils/tmdb';
 
 const mediaKey = ({ mediaType, id }: TmdbMediaItem) => `${mediaType}-${id}`;
 const detailHref = ({ mediaType, id }: TmdbMediaItem) => tmdbDetailPath(id, mediaType);
@@ -34,7 +33,6 @@ export default function TmdbHomePage() {
     ];
     const catalog = sections.flatMap(({ items }) => items);
     const featured = store.trending.length ? store.trending : catalog.filter((item) => item.backdropPath).slice(0, 10);
-    const backdrops = new Map([...store.trending, ...catalog].filter((item) => item.backdropPath).map((item) => [mediaKey(item), getBackdropUrl(item.backdropPath)]));
 
     const loadingCatalog = store.isLoading && !store.isLoaded;
     const emptyCatalog = store.isLoaded && !featured.length && !catalog.length;
@@ -43,7 +41,6 @@ export default function TmdbHomePage() {
     return (
         <div className={styles.home}>
             {!loadingCatalog && !store.error && !emptyCatalog && <FeaturedCarousel items={featured} getItemHref={detailHref} />}
-            <ContinueWatching backdrops={backdrops} />
             {loadingCatalog ? (
                 <Loading placement="page" description="加载 TMDB 数据中" />
             ) : store.error ? (
