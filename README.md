@@ -43,7 +43,7 @@
 只检索和整理，不请求接口、不验证可用性、不测速。
 生成 video-sources.json，内容为 JSON 数组，每项包含 name（名称）、
 url（CMS 接口地址）、description（备注）、enabled（默认 true）。
-最多 250 条，文件不超过 1 MB，不包含账号、密码或 Token。
+最多 100 条，文件不超过 1 MB，不包含账号、密码或 Token。
 ```
 
 在「设置 → 视频源」导入生成的 JSON 文件，再使用应用内的检测功能检查可用性。Android TV 也可以通过手机扫码设置导入。
