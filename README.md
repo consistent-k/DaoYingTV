@@ -36,26 +36,17 @@
 
 ### 用 Agent 查找视频源
 
-可以让 Agent 在 GitHub 上检索 CMS 接口，自动检测、整理并生成倒映TV 可直接导入的视频源文件。
+可以让 Agent 在 GitHub 上查找 CMS 视频源，整理成倒映TV 可直接导入的 JSON 文件。
 
 ```text
-请在 GitHub 上查找兼容倒映TV（https://github.com/consistent-k/DaoYingTV）
-的 CMS 视频源，按以下步骤完成：
-
-1. 搜索 CMS API、CMS JSON、视频源配置等关键词，查看公开仓库中的 README、
-   JSON 配置及接口说明，提取实际 HTTP(S) 接口地址，不使用影片网页地址。
-2. 逐个检测接口：使用 ac=list 查询分类，使用 ac=detail&pg=1 查询列表。
-   响应应为 JSON，code=1，分类包含 class 数组及 type_id、type_name，
-   列表包含 list 数组及 vod_id、vod_name。剔除无法访问或格式不兼容的源。
-3. 对有效地址去重，按接口响应速度排序，不做视频下载或播放测试。
-4. 生成 video-sources.json，内容为标准 JSON 数组，每项包含 name（名称）、
-   url（CMS 接口地址）、description（备注）、enabled（默认 true）。
-   最多 250 条，文件不超过 1 MB，不包含账号、密码或 Token。
-
-另行汇总来源仓库、检测结果及有效源数量，不把说明文字混入 JSON。
+请在 GitHub 上查找 CMS 视频源配置，提取 HTTP(S) 接口地址及名称，按地址去重。
+只检索和整理，不请求接口、不验证可用性、不测速。
+生成 video-sources.json，内容为 JSON 数组，每项包含 name（名称）、
+url（CMS 接口地址）、description（备注）、enabled（默认 true）。
+最多 250 条，文件不超过 1 MB，不包含账号、密码或 Token。
 ```
 
-在「设置 → 视频源」导入生成的 JSON 文件；Android TV 也可以通过手机扫码设置导入。
+在「设置 → 视频源」导入生成的 JSON 文件，再使用应用内的检测功能检查可用性。Android TV 也可以通过手机扫码设置导入。
 
 ## 🌐 部署
 
