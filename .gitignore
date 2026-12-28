@@ -52,7 +52,11 @@ apps/backend/src/routes/registry.gen.ts
 next-env.d.ts
 
 
+# Public deployment guide; keep local architecture notes ignored
 docs/
+!/docs/
+/docs/*
+!/docs/deployment.md
 
 # Desktop installers
 apps/desktop/release/
