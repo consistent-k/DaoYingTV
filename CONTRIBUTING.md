@@ -2,7 +2,7 @@
 
 ## 💻 开发前准备
 
-使用 Node.js 24 或更新版本，以及根目录 `package.json` 固定的 pnpm 版本。TMDB、AI 和 Redis 的变量见 [README 的后端配置](./README.md#后端配置)；日常代码约定见 [AGENTS.md](./AGENTS.md)。
+使用 Node.js 24 或更新版本，以及根目录 `package.json` 固定的 pnpm 版本。TMDB、AI 和 Redis 的变量见 [部署指南的后端配置](./docs/deployment.md#后端配置)；日常代码约定见 [AGENTS.md](./AGENTS.md)。
 
 ```bash
 git clone https://github.com/consistent-k/DaoYingTV.git

@@ -26,7 +26,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 发布包 ID 是 `com.daoyingtv.tv`，调试包是 `com.daoyingtv.tv.debug`。两者包名不同，可以同时安装。
 
-在「设置 → 倒映TV 服务」可选填设备可访问的服务地址，查看 TMDB 和 AI 总结的启用状态，也可随时断开，不影响 CMS 和本机记录。不要填 Mac 的 127.0.0.1。服务地址支持 HTTP 和 HTTPS，公网部署建议使用 HTTPS。TMDB 和 AI 的凭据只在服务端配置，见 [README 的后端配置](../../README.md#后端配置)。若旧服务未返回 AI 能力状态，请更新服务端后重新连接。
+在「设置 → 倒映TV 服务」可选填设备可访问的服务地址，查看 TMDB 和 AI 总结的启用状态，也可随时断开，不影响 CMS 和本机记录。不要填 Mac 的 127.0.0.1。服务地址支持 HTTP 和 HTTPS，公网部署建议使用 HTTPS。TMDB 和 AI 的凭据只在服务端配置，见 [部署指南的后端配置](../../docs/deployment.md#后端配置)。若旧服务未返回 AI 能力状态，请更新服务端后重新连接。
 
 连接开启了站点鉴权的服务时，按提示输入站点密码，不区分部署方式。HTTP 也可以连接，但密码和令牌在传输时不会加密，建议仅在可信网络使用 HTTP，公网请用 HTTPS。电视只保存加密的登录令牌，不保存密码；令牌过期时回到「连接服务」重新验证。
 
