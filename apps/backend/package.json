@@ -21,7 +21,7 @@
         "lint:fix": "eslint . --fix"
     },
     "dependencies": {
-        "@ai-sdk/openai-compatible": "^3.0.99",
+        "@ai-sdk/openai-compatible": "^3.0.112",
         "@hono/node-server": "^2.1.1",
         "@keyv/redis": "^6.1.0",
         "@daoyingtv/shared": "workspace:*",
