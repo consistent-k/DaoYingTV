@@ -12,7 +12,7 @@
         "typecheck": "tsc --noEmit"
     },
     "dependencies": {
-        "@ant-design/icons": "^6.3.2",
+        "@ant-design/icons": "^6.3.4",
         "@daoyingtv/shared": "workspace:*",
         "ahooks": "^3.11.0",
         "antd": "^6.7.2",
