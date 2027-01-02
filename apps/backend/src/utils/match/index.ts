@@ -9,8 +9,9 @@ import cache from '@/utils/cache';
 import logger from '@/utils/logger';
 
 const CACHE_TTL = 24 * 60 * 60 * 1000;
+const PARTIAL_CACHE_TTL = 30_000;
 
-const getCacheKey = (req: MatchRequest): string => `daoyingtv:match:v2:${createHash('sha256').update(JSON.stringify(req)).digest('hex')}`;
+const getCacheKey = (req: MatchRequest): string => `daoyingtv:match:v3:${createHash('sha256').update(JSON.stringify(req)).digest('hex')}`;
 
 async function checkCache(req: MatchRequest): Promise<SourceMatchResult[] | null> {
     try {
@@ -24,10 +25,10 @@ async function checkCache(req: MatchRequest): Promise<SourceMatchResult[] | null
     return null;
 }
 
-async function setCache(req: MatchRequest, results: SourceMatchResult[]): Promise<void> {
+async function setCache(req: MatchRequest, results: SourceMatchResult[], hasFailure: boolean): Promise<void> {
     if (!results.some((source) => source.results.length > 0)) return;
     try {
-        await cache.set(getCacheKey(req), JSON.stringify(results), CACHE_TTL);
+        await cache.set(getCacheKey(req), JSON.stringify(results), hasFailure ? PARTIAL_CACHE_TTL : CACHE_TTL);
     } catch (error) {
         logger.error(`Match cache set error: ${error}`);
     }
@@ -54,67 +55,68 @@ export interface MatchAllResult {
     summary: MatchSummary;
 }
 
-/** Batch match: wait for all sources, return everything at once */
-export async function matchAll(req: MatchRequest): Promise<MatchAllResult> {
+const MATCH_CONCURRENCY = 8;
+const MAX_ACTIVE_MATCHES = 3;
+let activeMatches = 0;
+
+export type MatchStreamCallback = (result: SourceMatchResult) => void | Promise<void>;
+
+/** Bound fan-out, preserve source order for the batch response, and stop queued work on cancellation. */
+async function runMatches(req: MatchRequest, signal?: AbortSignal, onSourceResult?: MatchStreamCallback): Promise<MatchAllResult> {
+    signal?.throwIfAborted();
     const cached = await checkCache(req);
     if (cached) {
-        return { results: cached, summary: computeSummary(cached) };
-    }
-
-    const searchPromises = req.sources.map((s) => searchSource(s.id, s.name, s.url, req.title));
-
-    const settled = await Promise.allSettled(searchPromises);
-
-    const resultArray: SourceMatchResult[] = settled
-        .map((r) => {
-            if (r.status === 'fulfilled') {
-                return matchSource({
-                    title: req.title,
-                    originalTitle: req.originalTitle,
-                    year: req.year,
-                    seasonNumber: req.seasonNumber,
-                    sourceId: r.value.sourceId,
-                    sourceName: r.value.sourceName,
-                    sourceResult: r.value
-                });
-            }
-            return { sourceId: '', sourceName: '', results: [] };
-        })
-        .filter((r) => r.sourceId !== '');
-
-    await setCache(req, resultArray);
-    return { results: resultArray, summary: computeSummary(resultArray) };
-}
-
-export type MatchStreamCallback = (result: SourceMatchResult) => void;
-
-/** Streaming match: invoke callback for each source as it completes */
-export async function matchStream(req: MatchRequest, onSourceResult: MatchStreamCallback): Promise<MatchAllResult> {
-    const cached = await checkCache(req);
-    if (cached) {
-        for (const r of cached) {
-            onSourceResult(r);
+        for (const result of cached) {
+            signal?.throwIfAborted();
+            await onSourceResult?.(result);
         }
         return { results: cached, summary: computeSummary(cached) };
     }
 
-    const resultArray: SourceMatchResult[] = [];
-    const promises = req.sources.map(async (s) => {
-        const searcherResult = await searchSource(s.id, s.name, s.url, req.title);
-        const matched = matchSource({
-            title: req.title,
-            originalTitle: req.originalTitle,
-            year: req.year,
-            seasonNumber: req.seasonNumber,
-            sourceId: s.id,
-            sourceName: s.name,
-            sourceResult: searcherResult
-        });
-        resultArray.push(matched);
-        onSourceResult(matched);
-    });
-
-    await Promise.allSettled(promises);
-    await setCache(req, resultArray);
-    return { results: resultArray, summary: computeSummary(resultArray) };
+    if (activeMatches >= MAX_ACTIVE_MATCHES) throw new Error('Match request capacity exceeded');
+    activeMatches++;
+    try {
+        const results: SourceMatchResult[] = new Array(req.sources.length);
+        let index = 0;
+        let hasFailure = false;
+        const worker = async () => {
+            while (index < req.sources.length && !signal?.aborted) {
+                const position = index++;
+                const source = req.sources[position];
+                let result: SourceMatchResult;
+                try {
+                    const sourceResult = await searchSource(source.id, source.name, source.url, req.title, signal);
+                    result = matchSource({
+                        title: req.title,
+                        originalTitle: req.originalTitle,
+                        year: req.year,
+                        seasonNumber: req.seasonNumber,
+                        sourceId: source.id,
+                        sourceName: source.name,
+                        sourceResult
+                    });
+                } catch {
+                    hasFailure = true;
+                    result = { sourceId: source.id, sourceName: source.name, results: [] };
+                }
+                if (signal?.aborted) return;
+                results[position] = result;
+                await onSourceResult?.(result);
+            }
+        };
+        const settled = await Promise.allSettled(Array.from({ length: Math.min(MATCH_CONCURRENCY, req.sources.length) }, worker));
+        const failure = settled.find((result) => result.status === 'rejected');
+        if (failure) throw failure.reason;
+        signal?.throwIfAborted();
+        await setCache(req, results, hasFailure);
+        return { results, summary: computeSummary(results) };
+    } finally {
+        activeMatches--;
+    }
 }
+
+/** Batch match: wait for all sources, return everything at once. */
+export const matchAll = (req: MatchRequest, signal?: AbortSignal): Promise<MatchAllResult> => runMatches(req, signal);
+
+/** Streaming match: invoke callback for each source as it completes. */
+export const matchStream = (req: MatchRequest, onSourceResult: MatchStreamCallback, signal?: AbortSignal): Promise<MatchAllResult> => runMatches(req, signal, onSourceResult);

@@ -6,14 +6,6 @@ import org.junit.Test
 
 class TvPoliciesTest {
     @Test
-    fun legacyServicesDoNotReportAiAvailability() {
-        assertEquals(Availability(true, null), Availability.fromFlags(true, true, null))
-        assertEquals(Availability(true, false), Availability.fromFlags(true, true, false))
-        assertEquals(Availability(false, true), Availability.fromFlags(true, false, true))
-        assertNull(Availability.fromFlags(true, true, "invalid").ai)
-    }
-
-    @Test
     fun httpAndHttpsSourcesAreAllowedWithoutDebugSettings() {
         assertTrue(isTvRequestAllowed("http://cms.example/".toHttpUrl()))
         assertTrue(isTvRequestAllowed("https://cms.example/".toHttpUrl()))
@@ -29,7 +21,6 @@ class TvPoliciesTest {
         assertTrue(TvNetwork.sourceListClient.followRedirects)
         assertTrue(TvNetwork.sourceListClient.followSslRedirects)
         assertFalse(TvNetwork.apiClient.followRedirects)
-        assertFalse(TvNetwork.summaryClient.followRedirects)
     }
 
     @Test

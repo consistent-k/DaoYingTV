@@ -1,5 +1,5 @@
 import type { CmsMatchResult, SourceMatchResult } from '@daoyingtv/shared';
-import { Col, Image, Progress, Row } from 'antd';
+import { Alert, Col, Image, Progress, Row } from 'antd';
 import React from 'react';
 
 import { useStyles } from './styles';
@@ -7,12 +7,13 @@ import { useStyles } from './styles';
 interface SourceSelectorProps {
     sources: SourceMatchResult[];
     isMatching: boolean;
+    error: string | null;
     progress: { total: number; matched: number };
     activeSourceId: string | null;
     onSelect: (site: string, vodId: string | number) => void;
 }
 
-const SourceSelector: React.FC<SourceSelectorProps> = ({ sources, isMatching, progress, activeSourceId, onSelect }) => {
+const SourceSelector: React.FC<SourceSelectorProps> = ({ sources, isMatching, error, progress, activeSourceId, onSelect }) => {
     const { styles, cx } = useStyles();
 
     const allResults: CmsMatchResult[] = sources.flatMap((s) => s.results);
@@ -33,7 +34,9 @@ const SourceSelector: React.FC<SourceSelectorProps> = ({ sources, isMatching, pr
 
             {isMatching && allResults.length === 0 && <div className={styles.matchingNote}>正在搜索可用的播放源...</div>}
 
-            {!isMatching && allResults.length === 0 && <div className={styles.empty}>没有找到可用播放源，可到设置中添加或启用视频源</div>}
+            {error && <Alert type="warning" title={error} style={{ marginBottom: allResults.length > 0 ? 16 : 0 }} />}
+
+            {!isMatching && !error && allResults.length === 0 && <div className={styles.empty}>没有找到可用播放源，可到设置中添加或启用视频源</div>}
 
             {allResults.length > 0 && (
                 <Row gutter={[10, 10]}>

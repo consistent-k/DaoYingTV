@@ -4,8 +4,6 @@ import type { AxiosRequestConfig } from 'axios';
 import { RequestFilteringHttpAgent, RequestFilteringHttpsAgent } from 'request-filtering-agent';
 import type { RequestFilteringAgentFilter } from 'request-filtering-agent';
 
-import { siteAccessConfig } from '@/config/site-auth';
-
 const globalIpv6 = new BlockList();
 globalIpv6.addSubnet('2000::', 3, 'ipv6');
 
@@ -27,5 +25,5 @@ const guarded: AxiosRequestConfig = {
 export function cmsOutbound(raw: string): AxiosRequestConfig {
     const url = new URL(raw);
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('Invalid CMS address');
-    return siteAccessConfig.vercel || siteAccessConfig.required ? guarded : {};
+    return guarded;
 }

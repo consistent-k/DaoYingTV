@@ -1,6 +1,6 @@
 import { SUCCESS_CODE } from '@daoyingtv/shared';
 import type { SourceMatchResult, TmdbCastMember, TmdbDetail, TmdbDetailData, TmdbMediaItem } from '@daoyingtv/shared';
-import { Button, Empty, Select, Tabs } from 'antd';
+import { Alert, Button, Empty, Select, Tabs } from 'antd';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
 
@@ -46,6 +46,7 @@ const TmdbDetailPage: React.FC = () => {
 
     const [matchedSources, setMatchedSources] = useState<SourceMatchResult[]>([]);
     const [isMatching, setIsMatching] = useState(false);
+    const [matchError, setMatchError] = useState<string | null>(null);
     const [matchingProgress, setMatchingProgress] = useState({ total: 0, matched: 0 });
 
     const [activeCmsDetail, setActiveCmsDetail] = useState<DetailData | null>(null);
@@ -116,6 +117,7 @@ const TmdbDetailPage: React.FC = () => {
 
         let cancelled = false;
         setMatchedSources([]);
+        setMatchError(null);
         setMatchingProgress({ total: 0, matched: 0 });
         setIsMatching(true);
         const totalSources = useVideoSourcesStore.getState().videoSources.filter((s) => s.enabled).length;
@@ -141,8 +143,10 @@ const TmdbDetailPage: React.FC = () => {
                 onComplete: () => {
                     if (!cancelled) setIsMatching(false);
                 },
-                onError: () => {
-                    if (!cancelled) setIsMatching(false);
+                onError: (error) => {
+                    if (cancelled) return;
+                    setMatchError(error.message || '匹配播放源失败，请重试');
+                    setIsMatching(false);
                 }
             },
             mediaType === 'tv' ? seasonNumber : undefined
@@ -307,6 +311,7 @@ const TmdbDetailPage: React.FC = () => {
                                         handleSourceSelect(site, vodId);
                                     }}
                                 />
+                                {matchError && <Alert type="warning" title={matchError} />}
                             </div>
                         }
                         identity={{
@@ -329,14 +334,14 @@ const TmdbDetailPage: React.FC = () => {
                                             .join(' · ')}
                                     </p>
                                     <h1>{detail.title}</h1>
-                                    <span role="status">{isLoadingCms ? '正在准备播放…' : isMatching ? '正在查找可用播放源…' : '选择播放源，开始观看'}</span>
+                                    <span role="status">{isLoadingCms ? '正在准备播放…' : isMatching ? '正在查找可用播放源…' : matchError ? '查找播放源失败' : '选择播放源，开始观看'}</span>
                                 </div>
                                 {favorite}
                             </div>
                         </div>
                         {sourceError && <p role="alert">这个播放源暂时无法加载，请选择其他播放源</p>}
                         {seasonControls}
-                        <SourceSelector sources={matchedSources} isMatching={isMatching} progress={matchingProgress} activeSourceId={activeSite} onSelect={handleSourceSelect} />
+                        <SourceSelector sources={matchedSources} isMatching={isMatching} error={matchError} progress={matchingProgress} activeSourceId={activeSite} onSelect={handleSourceSelect} />
                     </section>
                 )}
                 <Tabs

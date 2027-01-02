@@ -102,5 +102,4 @@ export interface PublicAppConfig {
         enabled: boolean;
         hasToken: boolean;
     };
-    ai?: { enabled: boolean };
 }

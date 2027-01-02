@@ -524,10 +524,7 @@ private fun CmsDetailPage(model: TvModel, item: Card, detail: Detail, entry: Foc
         }
         item("info") {
             Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("作品资料", color = p.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                    if (model.aiSummary && detail.synopsis.isNotBlank()) SummaryAction(model, detail)
-                }
+                Text("作品资料", color = p.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                 WorkInfo(item.copy(title = detail.title, poster = detail.poster ?: item.poster, year = detail.year, overview = detail.synopsis),
                     listOf(
                         detail.director.takeIf(String::isNotBlank)?.let { "导演：" + it },
