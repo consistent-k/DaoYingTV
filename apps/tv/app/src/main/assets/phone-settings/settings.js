@@ -271,8 +271,7 @@ function sources(panel) {
 function service(panel) {
     const s = state.service,
         box = card('倒映TV 服务', s.connecting ? '正在连接…' : s.connected ? '已连接' : '未连接。无需连接也能使用 CMS。');
-    const aiStatus = !s.connected ? '未连接服务' : s.ai == null ? '未报告状态，可手动尝试' : s.ai ? '已启用' : '未启用';
-    box.append(node('p', 'TMDB：' + (s.tmdb ? '已启用' : '未启用') + ' · AI 总结：' + aiStatus));
+    box.append(node('p', 'TMDB：' + (s.tmdb ? '已启用' : '未启用')));
     if (s.savedAddress) box.append(node('p', '电视已保存的地址：' + s.savedAddress));
     if (s.needsPassword) box.append(node('p', '这个服务需要站点密码，验证成功后才保存地址。'));
     if (s.error) box.append(node('p', s.error, 'bad'));

@@ -7,7 +7,6 @@ import { trimTrailingSlash } from 'hono/trailing-slash';
 import configRoutes from '@/api/config';
 import { siteAccessConfig } from '@/config/site-auth';
 import cache from '@/middleware/cache';
-import aiSummaryApp from '@/modules/ai-summary/app';
 import proxyRoutes from '@/modules/cms/proxy';
 import matchApp from '@/modules/match/app';
 import { requireSiteAuth, siteAuth, siteAuthRequired } from '@/modules/site-auth';
@@ -36,7 +35,6 @@ cmsApp.use(cache);
 
 cmsApp.route(CMS_PROXY_ROUTE, proxyRoutes);
 
-app.route('/ai', aiSummaryApp);
 app.route('/cms', cmsApp);
 app.route('/config', configRoutes);
 app.route('/match', matchApp);

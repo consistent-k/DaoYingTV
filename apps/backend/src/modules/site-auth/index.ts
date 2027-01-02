@@ -12,7 +12,7 @@ import { sign, verify } from 'hono/jwt';
 import { siteAccessConfig } from '@/config/site-auth';
 
 const name = 'daoyingtv_session';
-const lifetime = 60 * 60 * 24;
+const lifetime = 60 * 60 * 24 * 7;
 const { configured, password, secret } = siteAccessConfig;
 
 export const siteAuthRequired = siteAccessConfig.required;

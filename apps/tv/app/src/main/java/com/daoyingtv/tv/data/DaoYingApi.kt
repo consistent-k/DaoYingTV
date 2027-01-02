@@ -4,11 +4,7 @@ import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.buffer
-import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
@@ -38,12 +34,6 @@ class Profile(
 data class TvSource(
     val id: String, val name: String, val url: HttpUrl, val enabled: Boolean = true, val subscriptionId: String? = null
 )
-data class Availability(val tmdb: Boolean, val ai: Boolean?) {
-    companion object {
-        internal fun fromFlags(tmdbEnabled: Boolean, tmdbHasToken: Boolean, aiEnabled: Any?): Availability =
-            Availability(tmdbEnabled && tmdbHasToken, aiEnabled as? Boolean)
-    }
-}
 data class Category(val id: String, val name: String)
 data class Card(
     val id: String,
@@ -122,8 +112,6 @@ internal object TvNetwork {
     private val baseClient = clientBuilder.build()
 
     // Never follow redirects with a site password or a bearer token.
-    val summaryClient = baseClient.newBuilder().followRedirects(false)
-        .readTimeout(65, TimeUnit.SECONDS).callTimeout(70, TimeUnit.SECONDS).build()
     val apiClient = baseClient.newBuilder().followRedirects(false).callTimeout(20, TimeUnit.SECONDS).build()
 
     internal val sourceListClient = baseClient.newBuilder().callTimeout(20, TimeUnit.SECONDS).build()
@@ -240,12 +228,11 @@ class DaoYingApi(private val profile: Profile) {
         return token
     }
 
-    suspend fun verify(): Availability {
+    suspend fun verify(): Boolean {
         val config = get("config")
         val tmdb = config.optJSONObject("tmdb")
         if (tmdb?.has("enabled") != true) throw DaoYingException("该地址没有返回有效的服务配置")
-        return Availability.fromFlags(tmdb.optBoolean("enabled"), tmdb.optBoolean("hasToken", true),
-            config.optJSONObject("ai")?.opt("enabled"))
+        return tmdb.optBoolean("enabled") && tmdb.optBoolean("hasToken", true)
     }
 
     suspend fun discoverHome(): DiscoverHome {
@@ -334,37 +321,6 @@ class DaoYingApi(private val profile: Profile) {
         val data = success(get("tmdb/detail", params = listOf("id" to card.id, "mediaType" to card.kind))).optJSONObject("data")
         return data?.optJSONArray("recommendations").objects().mapNotNull { it.tmdbCard() }
     }
-
-    fun summarize(detail: Detail): Flow<String> = channelFlow {
-        val payload = JSONObject().put("title", detail.title.take(200)).put("content", detail.synopsis.take(8000))
-            .put("year", detail.year.take(40)).put("actor", detail.actors.take(400)).put("director", detail.director.take(400))
-        val request = serviceRequest("ai/summarize")
-            .header("Accept", "text/event-stream").post(payload.toString().toRequestBody("application/json".toMediaType())).build()
-        runRequest(TvNetwork.summaryClient, request) { response ->
-            if (response.header("Content-Type")?.substringBefore(';')?.trim()?.equals("text/event-stream", ignoreCase = true) != true) {
-                throw DaoYingException("未收到有效的总结，请重试")
-            }
-            val source = response.body?.source() ?: throw DaoYingException("未收到总结")
-            val summary = StringBuilder()
-            val completed = source.readSseEvents(maxEventBytes = 16_384) { event, data ->
-                when (event) {
-                    "done" -> data.trim() == "[DONE]" && summary.isNotBlank()
-                    "error" -> throw DaoYingException("暂时无法生成总结，请重试")
-                    "chunk" -> {
-                        val chunk = JSONArray("[" + data + "]").opt(0) as? String
-                            ?: throw DaoYingException("总结响应格式无效")
-                        summary.append(chunk)
-                        if (summary.length > 32_768) throw DaoYingException("总结内容过长")
-                        trySend(summary.toString())
-                        false
-                    }
-                    else -> false
-                }
-            }
-            if (!completed) throw DaoYingException("总结未完成，请重试")
-            trySend(summary.toString().trim())
-        }
-    }.buffer(Channel.CONFLATED)
 
     private fun success(result: JSONObject): JSONObject {
         when (result.optInt("code", Int.MIN_VALUE)) {

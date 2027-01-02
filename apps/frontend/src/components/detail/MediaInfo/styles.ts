@@ -7,17 +7,10 @@ export const useStyles = createStyles(({ css }) => ({
         color: var(--color-text-secondary);
     `,
     header: css`
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-        margin-bottom: 12px;
-        h2 {
-            margin: 0;
-            color: var(--color-text);
-            font-size: 16px;
-            font-weight: 600;
-        }
+        margin: 0 0 12px;
+        color: var(--color-text);
+        font-size: 16px;
+        font-weight: 600;
     `,
     overview: css`
         && {

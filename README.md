@@ -12,13 +12,12 @@
 - ⚙️ **视频源管理**：添加、检测、排序、批量导入导出，支持远程订阅。
 - ▶️ **播放和个人片库**：倍速、续播、收藏、观看记录和本地备份，不自动跨设备同步。
 - 🎨 **浅色和深色**：可在设置切换，Android TV 默认深色。
-- 🤖 **可选 AI 总结**：在有简介的 CMS 详情页手动触发，不会自动调用模型。
 
 ## 🚀 安装与使用
 
-- 📺 **Android TV**：按 [TV 指南](./apps/tv/README.md) 安装，包括 [用 Agent 安装](#用-agent-安装到-android-tv)。配置 CMS 源即可使用；TMDB 和 AI 总结可通过倒映TV 服务开启。
+- 📺 **Android TV**：按 [TV 指南](./apps/tv/README.md) 安装，包括 [用 Agent 安装](#用-agent-安装到-android-tv)。配置 CMS 源即可使用；TMDB 可通过倒映TV 服务开启。
 
-在「设置 → 视频源」添加你有权访问的 CMS 源。想开启 TMDB 或 AI 总结，见 [后端配置](./docs/deployment.md#后端配置)。
+在「设置 → 视频源」添加你有权访问的 CMS 源。想开启 TMDB，见 [后端配置](./docs/deployment.md#后端配置)。
 
 ### 用 Agent 安装到 Android TV
 

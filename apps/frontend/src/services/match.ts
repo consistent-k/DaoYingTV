@@ -52,7 +52,8 @@ export function matchStream(
     })
         .then(async (response) => {
             if (!response.ok || !response.body) {
-                callbacks.onError(new Error(`HTTP ${response.status}`));
+                const failure = await response.json().catch(() => null);
+                callbacks.onError(new Error(typeof failure?.message === 'string' ? failure.message : `HTTP ${response.status}`));
                 return;
             }
 

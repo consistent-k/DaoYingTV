@@ -5,9 +5,10 @@ import { createLRU } from 'lru.min';
 import { config } from '@/config';
 import logger from '@/utils/logger';
 
-const MAX_MEMORY_ENTRIES = 5000;
+const MAX_MEMORY_ENTRIES = 256;
+const MAX_CACHE_ENTRY_BYTES = 256 * 1024;
 const REDIS_CONNECTION_TIMEOUT_MS = 500;
-const REDIS_NAMESPACE = 'daoyingtv-cache-v1';
+const REDIS_NAMESPACE = 'daoyingtv-cache-v2';
 
 const memory = new Keyv<string>({
     store: new KeyvMemoryAdapter(createLRU({ max: MAX_MEMORY_ENTRIES }))
@@ -43,6 +44,7 @@ const cache = {
         return value ?? (await redis?.get<string>(key));
     },
     async set(key: string, value: string, ttl = config.cache.ttl): Promise<void> {
+        if (Buffer.byteLength(value) > MAX_CACHE_ENTRY_BYTES) return;
         await memory.set(key, value, ttl);
         await redis?.set(key, value, ttl);
     },

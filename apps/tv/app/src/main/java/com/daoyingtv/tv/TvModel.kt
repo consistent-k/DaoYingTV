@@ -106,9 +106,6 @@ class TvModel(application: Application) : AndroidViewModel(application) {
         private set
     var serviceError by mutableStateOf<String?>(null)
         private set
-    var aiSummaryEnabled by mutableStateOf<Boolean?>(null)
-        private set
-    val aiSummary get() = connected && aiSummaryEnabled != false
     private var task: Job? = null
     private var cmsSearchSession: CmsSearchSession? = null
     private var previousCmsSearch: CmsSearchSession? = null
@@ -291,18 +288,17 @@ class TvModel(application: Application) : AndroidViewModel(application) {
             try {
                 val saved = if (password == null) sessions.read(url.toString()) else null
                 val token = if (password != null) DaoYingApi(Profile(url)).authenticate(password) else saved
-                val config = DaoYingApi(Profile(url, serviceToken = token)).verify()
+                val tmdbAvailable = DaoYingApi(Profile(url, serviceToken = token)).verify()
                 if (token != null) sessions.save(url.toString(), token) else sessions.clear()
                 resetServiceFeatures()
                 serviceToken = token
                 needsServicePassword = false
                 server = url
-                tmdb = config.tmdb
+                tmdb = tmdbAvailable
                 if (tmdb) {
                     homeCmsJob?.cancel()
                     homeCmsBusy = false
                 } else if (screen == Screen.Home) refreshHomeCms()
-                aiSummaryEnabled = config.ai
                 persistProfile()
                 if (tmdb && screen == Screen.Home) { refreshDomestic(); load { loadHome() } }
                 else if (openHome && startupHomeEligible && tmdb && screen == Screen.Cms) home()
@@ -339,7 +335,6 @@ class TvModel(application: Application) : AndroidViewModel(application) {
         server = null
         serviceToken = null
         tmdb = false
-        aiSummaryEnabled = null
         if (searchMode == SearchMode.Tmdb) {
             if (screen == Screen.Search) cancelTask()
             searchMode = SearchMode.Cms
@@ -354,7 +349,6 @@ class TvModel(application: Application) : AndroidViewModel(application) {
         recommendations = emptyList()
         recommendationKey = emptyList()
         recommendationJob?.cancel()
-        summaryCache.clear()
         if (screen == Screen.Discover || screen == Screen.Detail && card?.kind != "cms") home()
         if (screen == Screen.Home) refreshHomeCms()
     }
@@ -973,22 +967,6 @@ class TvModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun resumePosition(line: Line, episode: Episode): Long = historyKey(line, episode)?.let(library::position) ?: 0L
-
-    private val summaryCache = linkedMapOf<Triple<String, String, String>, String>()
-
-    suspend fun summarize(detail: Detail, onText: (String) -> Unit) {
-        val endpoint = server ?: throw DaoYingException("请先连接服务")
-        if (aiSummaryEnabled == false) throw DaoYingException("请在倒映TV 服务端开启 AI 总结")
-        val key = Triple(endpoint.toString(), card?.key.orEmpty(), detail.synopsis)
-        summaryCache[key]?.let { onText(it); return }
-        var result = ""
-        DaoYingApi(serviceProfile(endpoint)).summarize(detail).collect {
-            result = it
-            onText(it)
-        }
-        if (summaryCache.size >= 12) summaryCache.remove(summaryCache.keys.first())
-        summaryCache[key] = result
-    }
 
     fun canStepEpisode(delta: Int): Boolean {
         val selected = selection ?: return false

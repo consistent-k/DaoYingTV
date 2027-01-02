@@ -25,8 +25,7 @@ const configSummary = {
     cacheTtlMs: config.cache.ttl,
     redisConfigured: Boolean(config.cache.redis),
     tmdbEnabled: config.tmdb.enabled,
-    tmdbTokenConfigured: Boolean(config.tmdb.apiToken),
-    aiConfigured: Boolean(config.ai.apiKey && config.ai.model)
+    tmdbTokenConfigured: Boolean(config.tmdb.apiToken)
 };
 logger.info(`⚙ Config: 👉 ${JSON.stringify(configSummary)}`);
 

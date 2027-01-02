@@ -186,7 +186,7 @@ internal fun SettingsPage(model: TvModel, entry: FocusRequester) {
                 InfoPanel {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(stringResource(R.string.service_title, stringResource(R.string.app_name)), color = p.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                        Text("仅用于 TMDB 片库和 AI 总结。不连接也可以浏览、搜索和播放 CMS。", color = p.secondary, fontSize = 13.sp)
+                        Text("仅用于 TMDB 片库。不连接也可以浏览、搜索和播放 CMS。", color = p.secondary, fontSize = 13.sp)
                         val expectsPassword = model.needsServicePassword && server.trim() == model.serverInput
                         val submit = {
                             keyboard?.hide()
@@ -210,12 +210,7 @@ internal fun SettingsPage(model: TvModel, entry: FocusRequester) {
                             enabled -> "已启用"
                             else -> "服务端未配置"
                         }
-                        val aiStatus = when {
-                            !model.connected -> "未连接服务"
-                            model.aiSummaryEnabled == null -> "未报告状态，可手动尝试"
-                            else -> capability(model.aiSummary)
-                        }
-                        Text("$status · TMDB：${capability(model.tmdb)} · AI 总结：$aiStatus",
+                        Text("$status · TMDB：${capability(model.tmdb)}",
                             color = p.secondary, fontSize = 13.sp)
                         if (model.connected || model.serverInput.isNotBlank()) {
                             WebAction("断开服务", { model.disconnectService(); server = ""; servicePassword = "" })
