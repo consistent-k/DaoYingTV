@@ -9,8 +9,9 @@ import cache from '@/utils/cache';
 import logger from '@/utils/logger';
 
 const CACHE_TTL = 24 * 60 * 60 * 1000;
+const PARTIAL_CACHE_TTL = 30_000;
 
-const getCacheKey = (req: MatchRequest): string => `daoyingtv:match:v2:${createHash('sha256').update(JSON.stringify(req)).digest('hex')}`;
+const getCacheKey = (req: MatchRequest): string => `daoyingtv:match:v3:${createHash('sha256').update(JSON.stringify(req)).digest('hex')}`;
 
 async function checkCache(req: MatchRequest): Promise<SourceMatchResult[] | null> {
     try {
@@ -24,10 +25,10 @@ async function checkCache(req: MatchRequest): Promise<SourceMatchResult[] | null
     return null;
 }
 
-async function setCache(req: MatchRequest, results: SourceMatchResult[]): Promise<void> {
+async function setCache(req: MatchRequest, results: SourceMatchResult[], hasFailure: boolean): Promise<void> {
     if (!results.some((source) => source.results.length > 0)) return;
     try {
-        await cache.set(getCacheKey(req), JSON.stringify(results), CACHE_TTL);
+        await cache.set(getCacheKey(req), JSON.stringify(results), hasFailure ? PARTIAL_CACHE_TTL : CACHE_TTL);
     } catch (error) {
         logger.error(`Match cache set error: ${error}`);
     }
@@ -77,6 +78,7 @@ async function runMatches(req: MatchRequest, signal?: AbortSignal, onSourceResul
     try {
         const results: SourceMatchResult[] = new Array(req.sources.length);
         let index = 0;
+        let hasFailure = false;
         const worker = async () => {
             while (index < req.sources.length && !signal?.aborted) {
                 const position = index++;
@@ -94,6 +96,7 @@ async function runMatches(req: MatchRequest, signal?: AbortSignal, onSourceResul
                         sourceResult
                     });
                 } catch {
+                    hasFailure = true;
                     result = { sourceId: source.id, sourceName: source.name, results: [] };
                 }
                 if (signal?.aborted) return;
@@ -105,7 +108,7 @@ async function runMatches(req: MatchRequest, signal?: AbortSignal, onSourceResul
         const failure = settled.find((result) => result.status === 'rejected');
         if (failure) throw failure.reason;
         signal?.throwIfAborted();
-        await setCache(req, results);
+        await setCache(req, results, hasFailure);
         return { results, summary: computeSummary(results) };
     } finally {
         activeMatches--;

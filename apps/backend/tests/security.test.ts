@@ -115,6 +115,58 @@ test('batch and SSE matching bound concurrency and retain per-source results', a
     assert.match(text, /event: complete/);
 });
 
+test('partial match cache expires quickly and recovers failed sources', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    let recovered = false;
+    let calls = 0;
+    t.mock.method(request, 'get', async (url: string) => {
+        calls++;
+        if (!recovered && url.includes('timeout.example.invalid')) throw new Error('CMS request timed out');
+        if (!recovered && url.includes('invalid.example.invalid')) return { code: 0, list: [] };
+        return { code: 1, list: [{ vod_name: 'Fixture', vod_id: 1, vod_pic: '' }] };
+    });
+    const body = { ...matchRequest(3), title: 'Partial cache fixture' };
+    body.sources[1].url = 'https://timeout.example.invalid';
+    body.sources[2].url = 'https://invalid.example.invalid';
+
+    const counts = (result: Awaited<ReturnType<typeof matchAll>>) => result.results.map((source) => source.results.length);
+    assert.deepEqual(counts(await matchAll(body)), [1, 0, 0]);
+    recovered = true;
+    assert.deepEqual(counts(await matchAll(body)), [1, 0, 0]);
+    assert.equal(calls, 3);
+
+    t.mock.timers.tick(31_000);
+    assert.deepEqual(counts(await matchStream(body, () => {})), [1, 1, 1]);
+    assert.equal(calls, 6);
+
+    t.mock.timers.tick(31_000);
+    assert.deepEqual(counts(await matchAll(body)), [1, 1, 1]);
+    assert.equal(calls, 6);
+});
+
+test('successful empty search keeps the normal match cache lifetime', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const get = t.mock.method(request, 'get', async (url: string) => ({
+        code: 1,
+        list: url.includes('empty.example.invalid') ? [] : [{ vod_name: 'Fixture', vod_id: 1, vod_pic: '' }]
+    }));
+    const body = { ...matchRequest(2), title: 'Successful empty fixture' };
+    body.sources[1].url = 'https://empty.example.invalid';
+    assert.deepEqual(
+        (await matchAll(body)).results.map((source) => source.results.length),
+        [1, 0]
+    );
+    t.mock.timers.tick(31_000);
+    assert.deepEqual(
+        (await matchAll(body)).results.map((source) => source.results.length),
+        [1, 0]
+    );
+    assert.equal(get.mock.callCount(), 2);
+    t.mock.timers.tick(24 * 60 * 60 * 1000);
+    await matchAll(body);
+    assert.equal(get.mock.callCount(), 4);
+});
+
 test('matching admission limits concurrent batches', async (t) => {
     let unlock!: () => void;
     const gate = new Promise<void>((resolve) => {
